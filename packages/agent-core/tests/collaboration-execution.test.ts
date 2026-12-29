@@ -983,3 +983,86 @@ test("creates a task tool lease after the workspace exists and disposes it after
     "lease-disposed",
   ]);
 });
+
+for (const phase of ["inspect", "validate"] as const) {
+  test("cancellation during " + phase + " discards a late result and cannot unlock a dependent or merge", async () => {
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    let notify!: () => void;
+    const waiting = new Promise<void>(resolve => { notify = resolve; });
+    const created: string[] = [];
+    const disposed: string[] = [];
+    let validations = 0;
+    const handle = createCollaborativeExecution({
+      model: modelThatFinishes(), prompt: "Check", sessionId: "cancel", workingDirectory: "/workspace",
+      tasks: [
+        { id: "first", title: "First", instructions: "Check" },
+        ...(phase === "validate" ? [{ id: "next", title: "Next", instructions: "Review", dependsOn: ["first"] }] : []),
+      ],
+      workspaceProvider: {
+        ...fakeWorkspaceProvider({
+          onCreate: task => { created.push(task.id); },
+          onDispose: workspace => { disposed.push(workspace.id); },
+        }),
+        async inspect() {
+          if (phase === "inspect") { notify(); await held; }
+          return { changedFiles: ["late.txt"], additions: 1, deletions: 0 };
+        },
+        async validate() {
+          validations++;
+          if (phase === "validate") { notify(); await held; }
+          return { status: "passed", summary: "late result" };
+        },
+      },
+    });
+    await waiting;
+    if (phase === "inspect") handle.cancel();
+    else assert.equal(handle.cancelTask("first"), true);
+    release();
+    const result = await handle.promise;
+    assert.equal(result.status, phase === "inspect" ? "cancelled" : "failed");
+    assert.equal(result.tasks[0].status, "cancelled");
+    if (phase === "validate") assert.equal(result.tasks[1].status, "blocked");
+    assert.equal(validations, phase === "inspect" ? 0 : 1);
+    assert.deepEqual(created, ["first"]);
+    assert.deepEqual(disposed, ["workspace-first"]);
+    assert.deepEqual(result.review.changedFiles, []);
+    assert.equal(result.review.mergeable, false);
+  });
+}
+
+test("a cancellation just after the last worker completes still blocks the pending review", async () => {
+  const controller = new AbortController();
+  const result = await runCollaborativeExecution("Check", {
+    model: modelThatFinishes(), sessionId: "cancel", workingDirectory: "/workspace",
+    tasks: [{ id: "first", title: "First", instructions: "Check" }],
+    workspaceProvider: fakeWorkspaceProvider(), signal: controller.signal,
+    onEvent(event) { if (event.type === "task.completed") controller.abort(); },
+  });
+  assert.equal(result.status, "cancelled");
+  assert.equal(result.review.mergeable, false);
+  assert.equal(result.review.status, "blocked");
+});
+
+test("a workspace that arrives after cancellation is disposed before the worker starts", async () => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const events: string[] = [];
+  const disposed: string[] = [];
+  const handle = createCollaborativeExecution({
+    model: modelThatFinishes(), sessionId: "cancel", workingDirectory: "/workspace", prompt: "Check",
+    tasks: [{ id: "first", title: "First", instructions: "Check" }],
+    workspaceProvider: fakeWorkspaceProvider({
+      onCreate: () => held,
+      onDispose: workspace => { disposed.push(workspace.id); },
+    }),
+    onEvent: event => events.push(event.type),
+  });
+  handle.cancel();
+  release();
+  const result = await handle.promise;
+  assert.equal(result.tasks[0].status, "cancelled");
+  assert.deepEqual(disposed, ["workspace-first"]);
+  assert.equal(events.includes("task.started"), false);
+  assert.equal(events.filter(event => event === "task.cancelled").length, 1);
+});

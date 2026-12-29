@@ -45,6 +45,14 @@ dev-agent is an AI coding agent built as a pnpm monorepo with TypeScript package
   states, cooperative cancellation, and bounded metadata-only retention. The
   interactive CLI uses one scheduler at concurrency one around the Ink prompt
   queue; it does not create detached or cross-session jobs.
+- **Team board** uses `createTrackedCollaborativeExecution` to observe the
+  existing task graph. Per-task model hooks collect reported usage and
+  estimated cost. The projection replaces task identifiers with ordered
+  aliases, retains dependency edges, and discards prompts, instructions,
+  paths, errors, source code and task responses. Only a live execution
+  handle can cancel a run. The originating CLI still owns each reviewed
+  merge. Desktop's optional read-only planning graph has no tool leases,
+  no tools and no merge authority.
 - **Collaborative execution**: `runCollaborativeExecution` validates a bounded
   task DAG, runs independent tasks with bounded parallelism, and reports
   metadata-only lifecycle events. Each task gets an injected isolated workspace
@@ -82,6 +90,15 @@ dev-agent is an AI coding agent built as a pnpm monorepo with TypeScript package
   budget are replaced by a model-written `[summary]` digest, which grows
   incrementally as more history is trimmed; a failed summary falls back to the
   `[context] N earlier entries omitted` notice.
+- **Project memory** lives in `packages/agent-core/src/project-memory.ts`.
+  The CLI and Desktop server share a project-keyed store with atomic
+  replacement and a per-file writer lock. A separate user-owned grant binds
+  recall to the project, the notes file and the reviewed record. A project
+  cannot enable recall by editing the version 1 JSON. Local suggestions
+  carry a source location and expire after ten minutes. A source change
+  invalidates a pending suggestion. The agent loop appends relevant notes
+  to the current user message only when constructing the model request.
+  The reference block stays out of stored user prompts and system instructions.
 - **Summary persistence**: the digest is saved with the session memory and
   re-anchored by the id of its last covered entry, so later runs reuse it and
   only summarize what has been trimmed since. `summaryMaxChars` (default 2000)
@@ -154,8 +171,26 @@ dev-agent is an AI coding agent built as a pnpm monorepo with TypeScript package
 - **Model routing**: `ModelRouter` composes a primary provider with a bounded,
   lazily resolved explicit fallback sequence. It can fail over before the first
   answer or reasoning token, but never replays a stream after visible output
-  and never falls back for aborts. CLI profile and alias resolution remains at
-  the application edge.
+  and never falls back for aborts. `ProfileSession` shares profile and alias
+  resolution across CLI and Desktop. The host constructs the actual clients
+  with its own credentials. An optional tier mapping selects candidates
+  before dispatch. `AdaptiveModelProvider.withTurn` isolates simultaneous
+  choices and reuses each one through tool continuations and summaries.
+  Explicit collaboration roles retain their own providers.
+- **Routing reliability** is local to a running session. Bounded per-tier samples
+  store whether each provider turn succeeded and its elapsed time. Aborted
+  calls and budget refusals do not count as provider failures. Price and
+  latency comparisons only apply to the configured candidates of the chosen
+  tier. `SessionModelBudget` checks the actual model before each call and
+  verifies that any fallback is priced when there is a cost limit.
+- **Coding scores** are optional. The CLI and Desktop inject an on-demand
+  reader from `packages/agent-core/src/evaluation-history.ts`. It validates
+  stored case metadata and returns pairwise scores for one category and
+  effort. The model package ranks only the candidates that survived budget
+  and reliability filtering. A clear winner precedes price, latency and
+  configured order. Preview uses the same selection logic without committing
+  a turn, updating the speed controller or invoking a provider. See
+  [comparison criteria](../evals/README.md#use-results-for-routing).
 - **Retries**: 429/5xx and network failures retry with exponential backoff and
   jitter; `Retry-After` (seconds or HTTP-date, capped at 2s) is honoured and
   other 4xx fail immediately. Streaming calls only retry the initial request, so
@@ -293,6 +328,17 @@ dev-agent is an AI coding agent built as a pnpm monorepo with TypeScript package
 
 
 ### `apps/desktop`
+- **Shared run history** uses `ProjectRunStore` with project-root isolation,
+  one private atomic file per run, a 64 KiB snapshot limit and up to 20 recent
+  entries per view. The reader checks the schema and project binding.
+  Stale active entries become interrupted after two minutes. A user may
+  inspect a result from another process but cannot control it.
+- **Coding evaluations** run in `apps/desktop`. The repository command and
+  HTTP routes share the same case catalog, fixed model selection and
+  metadata-only report format. Worker threads host QuickJS WASM with fresh
+  guest runtimes. The parent keeps expected outputs and grades primitive
+  results. Error categories distinguish sandbox or transport failures from
+  measured regressions. See [scoring](../evals/README.md#coding-evaluations).
 - **ChatSession**: Builds the `AgentLoop` with default tools and model provider;
   projects the shared runtime events into the existing SSE stream while
   retaining the legacy token/tool/turn frames for current clients.
@@ -345,13 +391,37 @@ dev-agent is an AI coding agent built as a pnpm monorepo with TypeScript package
   read-only): `github-pr-list.ts` loads bounded open-PR snapshots with per-PR
   check rollups from one `gh pr list` call; the Delivery loop panel jumps from a
   row into the PR review and CI diagnosis panels. `ci-repair` records
-  per-process lineage (PR, failed head, task session, branch) when a confirmed
+  bounded check metadata in the worktree registry when a confirmed
   isolated repair task is created, and `github-repair-verify.ts` compares a
   fresh read-only diagnosis of the current head against that recorded failing
   snapshot (`repaired | improved | unresolved | inconclusive`) for the panel's
   **Verify repair** action and the delivery report's Remote CI verification
   section. Verification never pushes, comments, reruns workflows, or mutates
   GitHub; the user performs every remote mutation.
+- **Repair recovery** uses the same atomic, 1 MiB registry as the linked
+  worktrees. The saved failing checks and last observed checks are validated
+  against the task and base commit. The server verifies the directory, branch
+  and Git common directory before use, and recomputes the verdict on read.
+  Failure excerpts, commands and credentials are excluded. A late verification
+  cannot replace newer evidence or resurrect a deleted task association.
+- **Issue development** in `issue-workflow.ts` binds a one-use preview to the
+  local commit, GitHub origin and normalized issue revision. Confirmation
+  creates an isolated task. The UI queues a Plan turn with an ephemeral
+  reference bound to that session. Optional tool-free analysis contributes
+  requirements and test suggestions. The agent loop attaches the reference
+  only to the current user entry when constructing the model request.
+  The planner can use up to eight matching paths from a bounded Git tree
+  listing. Analysis workers receive no tree listing. An Issue run ends after
+  the first reviewable preview or two identical tool failures. Ordinary Plan
+  runs retain their existing behavior.
+  Only the Issue URL is saved in the task registry. The PR draft is a local
+  export of file and validation metadata.
+- **Task baselines** use the pending review and the existing validation
+  planner. `task-baseline.ts` fingerprints check plans and complete, flat
+  Node test reports. The validation manager keeps one baseline per task in
+  memory for at most an hour. Apply supplies its own validation result.
+  A matching Autofix request prioritizes new failures without changing any
+  approval or retry limits.
 - **Scheduled background tasks** (`scheduled-tasks.ts`): a bounded local
   scheduler with persisted definitions on `interval` (≥15 min) or `daily
   HH:MM` cadences, driven by one unref'd 60-second tick that never keeps the

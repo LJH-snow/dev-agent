@@ -1,9 +1,10 @@
+import "../../../scripts/isolated-test-home.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 
 import { ChatSession } from "../dist/chat-session.js";
 import { createDesktopServer } from "../dist/server.js";
@@ -214,6 +215,101 @@ async function waitForState(base: string, sessionId: string, expected: string): 
   }
   throw new Error(`task validation did not reach ${expected}`);
 }
+
+async function reviewedTask(t: TestContext, mode: "pass" | "cancel" = "pass") {
+  const repo = await createRepository();
+  const changeSetId = "reviewed-baseline";
+  const server = createDesktopServer({
+    session: makeSession("desktop-default", "pass"),
+    workspaceRoot: repo.root,
+    worktreeDirectory: repo.worktreeDirectory,
+    workspaceStateFile: repo.workspaceStateFile,
+    capabilityToken: capability,
+    createSession(id, workingDirectory) {
+      const session = makeSession(id, mode, workingDirectory);
+      const path = join(workingDirectory!, "README.md");
+      return {
+        ...session,
+        async run(_message, emit) {
+          emit({ type: "plan-review", data: { review: {
+            changeSetId, createdAt: new Date().toISOString(), additions: 1, deletions: 1,
+            files: [{ path, beforeExists: true, afterExists: true, kind: "file", beforeHash: "before",
+              afterHash: "after", additions: 1, deletions: 1, diff: "edit" }],
+          } } });
+          emit({ type: "done", data: { status: "done", turns: 1 } });
+        },
+        async applyPlannedChangeSet(_review, _prompt, emit) {
+          await writeFile(path, "reviewed\n");
+          const plan = session.prepareTaskValidation(["README.md"]);
+          const result = await session.runTaskValidation(plan);
+          emit({ type: "validation", data: { ...result, sessionId: id, changeSetId } });
+          emit({ type: "done", data: { status: "done", turns: 1 } });
+        },
+      };
+    },
+  });
+  const base = await start(server);
+  t.after(async () => {
+    await close(server);
+    await rm(repo.container, { recursive: true, force: true });
+  });
+  const { payload: { sessionId } } = await createWorkspace(base);
+  const headers = { "content-type": "application/json", "x-dev-agent-capability": capability };
+  const post = (path: string, body: object = {}) => fetch(base + "/api/" + path, {
+    method: "POST", headers, body: JSON.stringify({ sessionId, changeSetId, ...body }),
+  });
+  const planned = await post("chat", { message: "review", mode: "plan" });
+  assert.match(await planned.text(), /event: plan-review/);
+  const started = await post("task-validation", { mode: "baseline" });
+  assert.equal(started.status, 202);
+  await started.text();
+  const wait = (state: string) => waitForState(base, sessionId, state);
+  if (mode === "pass") assert.equal((await wait("passed")).baseline.status, "captured");
+  return {
+    cwd: join(repo.worktreeDirectory, sessionId), post, wait,
+    cleanup: () => fetch(base + "/api/workspaces/" + sessionId, { method: "DELETE", headers }),
+  };
+}
+
+test("ordinary reviewed Apply refuses a switched task branch before any write", async (t) => {
+  const { cwd, post } = await reviewedTask(t);
+  git(cwd, "switch", "-q", "-c", "other-branch");
+  const applied = await post("plans/apply");
+  assert.equal(applied.status, 409);
+  assert.equal((await applied.json() as any).code, "workspace-branch-mismatch");
+  assert.equal(await readFile(join(cwd, "README.md"), "utf8"), "base\n");
+});
+
+test("post-Apply comparison does not attribute an unreviewed worktree edit to the pending change", async (t) => {
+  const { cwd, post, wait } = await reviewedTask(t);
+  await writeFile(join(cwd, "external file.txt"), "local work\n");
+  const applied = await post("plans/apply");
+  assert.match(await applied.text(), /event: validation/);
+  const after = await wait("passed");
+  assert.equal(after.baseline.status, "inconclusive");
+  assert.equal(after.baseline.reason, "workspace-changed");
+  assert.equal(after.baseline.checks, undefined);
+  assert.equal(await readFile(join(cwd, "external file.txt"), "utf8"), "local work\n");
+});
+
+test("rejecting a pending plan drops the captured baseline", async (t) => {
+  const { post, wait } = await reviewedTask(t);
+  assert.equal((await post("plans/reject")).status, 200);
+  assert.equal((await wait("idle")).baseline, undefined);
+});
+
+test("rejecting a pending plan aborts any in-flight baseline for that plan", async (t) => {
+  const { post, wait } = await reviewedTask(t, "cancel");
+  await wait("running");
+  assert.equal((await post("plans/reject")).status, 200);
+  assert.equal((await wait("idle")).baseline, undefined);
+});
+
+test("successful worktree cleanup clears baseline evidence", async (t) => {
+  const { cleanup, wait } = await reviewedTask(t);
+  assert.equal((await cleanup()).status, 200);
+  assert.equal((await wait("idle")).baseline, undefined);
+});
 
 test("task validation derives paths from the task worktree and exposes bounded metadata", async () => {
   const repo = await createRepository();

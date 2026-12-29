@@ -1,3 +1,4 @@
+import "../../../scripts/isolated-test-home.mjs";
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
 import { execFile } from "node:child_process";

@@ -1,3 +1,4 @@
+import { checkFallbackBudget } from "./model-budget.js";
 import type {
   ChatCompletion,
   ChatMessage,
@@ -156,6 +157,7 @@ export class ModelRouter implements ModelProvider {
         if (next === undefined) {
           throw error;
         }
+        checkFallbackBudget(options?.signal, next.model);
 
         attempt += 1;
         this.active = next;

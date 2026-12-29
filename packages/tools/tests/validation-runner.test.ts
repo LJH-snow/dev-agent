@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 
+import { LocalExecutor } from "@dev-agent/executor";
 import type { Executor, ExecutorResult, ExecutorRunOptions } from "@dev-agent/executor";
 import {
   createValidationRunner,
@@ -57,6 +61,109 @@ function ok(stdout = "ok"): ExecutorResult {
 function failed(stderr = "failed"): ExecutorResult {
   return { stdout: "", stderr, exitCode: 1, durationMs: 9 };
 }
+
+const packageTest = {
+  ...check("package:@dev-agent/example:test"),
+  command: {
+    executable: "pnpm", args: ["--filter", "@dev-agent/example", "test"], cwd: "/workspace", timeoutMs: 500,
+  },
+};
+
+test("pnpm reporting zero selected projects blocks the check even when it exits zero", async () => {
+  for (const execution of [
+    ok('No projects matched the filters in "/private/path"\n'),
+    ok("No projects matched the filters in this workspace"),
+    { ...ok("Scope: 0 of 2 workspace projects\n"),
+      stderr: "Scope: all 2 workspace projects\nAlready up to date\nDone in 82ms using pnpm v12.3.4\n" },
+    failed('No projects matched the filters in "/private/path"'),
+  ]) {
+    const { executor } = fakeExecutor(async () => execution);
+    const result = await createValidationRunner(executor).run(plan([packageTest, check("later")]));
+    assert.equal(result.status, "blocked");
+    assert.equal(result.checks[0]?.status, "blocked");
+    assert.equal(result.checks[0]?.exitCode, execution.exitCode);
+    assert.match(result.reason!, /no.*project/iu);
+    assert.doesNotMatch(result.reason!, /aborted|private/iu);
+    assert.equal(result.checks[1]?.status, "skipped");
+  }
+});
+
+test("pnpm setup failures are blocked before the package script runs", async () => {
+  for (const diagnostic of [
+    "ERR_PNPM_NO_OFFLINE_TARBALL Missing from /private/path",
+    " ERR_PNPM_OUTDATED_LOCKFILE  Cannot install with frozen-lockfile",
+    "Error: ERR_PNPM_RECURSIVE_RUN_NO_SCRIPT\n\n  × None of the selected packages has a test script",
+    "Scope: all 2 workspace projects\nError:   × installing dependencies\n  ╰─▶ Failed to resolve dependency tree",
+    "Scope: all 2 workspace projects\nError:   × installing dependencies\n  ╰─▶ Failed to resolve dependency tree: Failed\n      to resolve dependency in package mirror",
+  ]) {
+    const { executor } = fakeExecutor(async () => failed(diagnostic));
+    const result = await createValidationRunner(executor, { maxOutputBytes: 10 }).run(plan([packageTest]));
+    assert.equal(result.status, "blocked");
+    assert.equal(result.checks[0]?.status, "blocked");
+    assert.doesNotMatch(result.reason!, /aborted|private/iu);
+    assert.ok(Buffer.byteLength(result.checks[0]!.output!) <= 10);
+  }
+});
+
+test("an offline pnpm worktree without its workspace dependency never reports a test failure", async t => {
+  const cwd = await mkdtemp(join(tmpdir(), "validation-unavailable-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  await mkdir(join(cwd, "packages/example"), { recursive: true });
+  await writeFile(join(cwd, "pnpm-workspace.yaml"), "packages:\n  - 'packages/*'\noffline: true\n");
+  await writeFile(join(cwd, "package.json"), JSON.stringify({ private: true }));
+  await writeFile(join(cwd, "packages/example/package.json"), JSON.stringify({
+    name: "@dev-agent/example",
+    scripts: { test: 'node -e "process.exit(1)"' },
+    dependencies: { "missing-test-fixture": "workspace:*" },
+  }));
+  // pnpm exec suppresses dependency verification for nested invocations.
+  // Reproduce a clean launch without changing the parent test environment.
+  const local = new LocalExecutor();
+  const runner = createValidationRunner({
+    run: (command, args, options) => local.run(command, args, {
+      ...options, env: { pnpm_config_verify_deps_before_run: "install", pnpm_config_offline: "true" },
+    }),
+  });
+  const result = await runner.run(plan([{
+    ...packageTest, command: { ...packageTest.command, cwd, timeoutMs: 15_000 },
+  }]));
+  assert.equal(result.status, "blocked");
+  assert.match(result.reason!, /dependencies/iu);
+  assert.doesNotMatch(result.reason!, /validation-unavailable|missing-test-fixture/);
+});
+
+test("only a missing direct script executable is classified as a missing prerequisite", async () => {
+  const trailer = "[ELIFECYCLE] Command failed with exit code 127.\nError: ERR_PNPM_RECURSIVE_RUN_FIRST_FAIL";
+  for (const [diagnostic, expected] of [
+    ["$ tsc -p tsconfig.json\nsh: tsc: command not found", "blocked"],
+    ["$ tsc -p tsconfig.json\nsh: 1: tsc: not found", "blocked"],
+    ["$ node --test\nsh: tsc: command not found", "failed"],
+    ["$ tsc -p tsconfig.json\nerror TS2307: Cannot find module 'foo'", "failed"],
+  ]) {
+    const { executor } = fakeExecutor(async () => failed(diagnostic + "\n" + trailer));
+    const result = await createValidationRunner(executor).run(plan([packageTest]));
+    assert.equal(result.status, expected);
+  }
+});
+
+test("test output echoing package diagnostics does not hide genuine code failures", async () => {
+  for (const execution of [
+    failed("Error: Cannot find module 'project-module'\ncode: MODULE_NOT_FOUND"),
+    failed("TAP version 13\nnot ok 1 - ERR_PNPM_NO_OFFLINE_TARBALL\n1..1"),
+    failed("ERR_PNPM_OUTDATED_LOCKFILE\nError: ERR_PNPM_RECURSIVE_RUN_FIRST_FAIL"),
+    { ...failed("$ node --test\n[ELIFECYCLE] Command failed with exit code 1."), stdout: "ERR_PNPM_NO_OFFLINE_TARBALL" },
+    { ...failed("$ node --test"), stdout: "$ tsc\nsh: tsc: command not found\n[ELIFECYCLE] Command failed with exit code 127." },
+    { ...ok("No projects matched the filters in this workspace\n"), stderr: "$ node --test\n" },
+    ok("Scope: 0 of 3 workspace projects\n✔ works (1ms)"),
+    ok("ERR_PNPM_OUTDATED_LOCKFILE"),
+  ]) {
+    const { executor } = fakeExecutor(async () => execution);
+    const result = await createValidationRunner(executor).run(plan([packageTest]));
+    assert.equal(result.status, execution.exitCode ? "failed" : "passed");
+  }
+  const { executor } = fakeExecutor(async () => failed("ERR_PNPM_NO_OFFLINE_TARBALL"));
+  assert.equal((await createValidationRunner(executor).run(plan([check("other")]))).status, "failed");
+});
 
 test("runner executes structured checks with cwd, timeout, signal, and passes", async () => {
   const { executor, calls } = fakeExecutor(async () => ok("passed"));

@@ -286,12 +286,29 @@ The local marketplace reads `.dev-agent/skill-marketplace.json`. Entries declare
 
 ### Adaptive model routing and session budgets
 
-Interactive sessions default to conservative local routing: standalone greetings use `fast`, ordinary requests use `balanced`, and requests that mention debugging, migrations, concurrency, security, refactors, or other multi-step work use `deep`. The decision uses only the current prompt and is not persisted.
+The CLI and Desktop share a local task classifier. Standalone greetings and short translations or summaries use `fast`. Ordinary requests use `balanced`. Debugging, migrations, concurrency, refactors and very long prompts use `deep`. The classifier sees the user prompt before the system attaches project notes or tool output.
+
+With no profile mapping the current provider remains in use. To try two installed Ollama models, see [the local example](../../configs/model-routing.local.example.json). It assumes zero provider charges. Run `pnpm cli --config configs/model-routing.local.example.json` at the repository root, or merge the settings into the user config. Configure only providers that may receive this project's prompts and approved notes.
+
+Each `routing.profiles` tier takes one profile name or a list of up to eight distinct names declared in `profiles`. Explicit provider, model, profile or alias flags and their environment overrides pin the initial selection. Automatic routing uses the default model for an unmapped tier. A configured tier with no available candidates fails before dispatch. Manual selection uses the first profile in the selected tier. An explicitly configured fallback can still handle a provider error before any output has streamed.
+
+The scheduler filters candidates against the remaining cost budget. It ranks the rest by recent failure rate, optional project evaluation results, estimated price, average latency and configuration order. History tracks up to 32 uncancelled provider outcomes per profile and tier in process memory. A response with only reasoning and no visible text or tool call counts as a failed delivery for future choices. It does not trigger a replay. A slow model can give a same-price alternative a chance. Each turn keeps its chosen model for follow-up tool calls and summaries.
+
+Set `routing.useEvaluations` to `true` to opt into [recent head-to-head coding results](../../evals/README.md#use-results-for-routing) for new sessions. It defaults to off. A stronger model can cost more. The CLI reads only local report metadata and never runs a benchmark while routing. An already running session picks up newly saved results on the next eligible request. The CLI package does not load the evaluation worker.
+
+Optionally map individual programming tasks to a configured tier using `routing.taskTiers`. For example, `"taskTiers": { "refactor": "fast" }` inside `routing` overrides the normal complexity choice for explicit refactor requests. Valid categories are `bugfix`, `feature` and `refactor`. The [fast coding example](../../configs/model-routing.fast.example.json) shows all three. A tier rule applies independently of the evaluation preference, only in automatic mode. Comparisons still require the selected effort. Ambiguous or conversational requests use the usual classifier.
+
+Run `dev-agent --preview-route "Fix checkout rounding" --json` with the same `--config`, `--cwd` and optional model selectors as a normal request. This starts with a fresh budget and empty transport history. It skips the executor, MCP servers, transcript and model calls. For the current budget and observations use `:route preview` in the interactive session. Preview is a snapshot, so changes to the budget, reports or session policy can affect the actual dispatch. The result contains the tier, model, reason and estimated first-request charge when priced. Matching task evidence appears under `routing.evaluation`. A selected result includes scores and report IDs. The real `--once ... --json` response also includes this evidence when routing is configured.
+
+The cost comparison estimates prompt tokens as UTF-8 bytes divided by four and reserves an estimated 64, 512 or 2,048 output tokens by tier, capped by remaining tokens. For a task-specific override it uses the larger of the original and selected tier estimates, with a 512-token floor before applying the remaining-token cap. The estimate excludes additional context and future tool calls. Provider usage drives accounting, so a completed request can exceed the estimate. With a cost ceiling, candidates without known prices are excluded. Under a token or cost limit, a concurrent request can be refused while another reserves that budget. The optional Issue analysis may then return only one worker's suggestions.
 
 ```text
 :route              # show the current policy
 :route manual       # keep the current tier for later prompts
 :route auto         # return to automatic routing
+:route eval on      # use eligible local comparisons for this session
+:route eval off     # ignore comparisons without deleting reports
+:route preview Fix checkout rounding
 :mode fast|balanced|deep  # choose a tier and switch to manual routing
 :budget             # show session usage and limits
 :budget tokens 20000
@@ -300,7 +317,7 @@ Interactive sessions default to conservative local routing: standalone greetings
 :budget tokens off
 ```
 
-Budgets are process-local guardrails. Provider-reported tokens and configured model prices are accounted per request, including fallback calls. If a configured cost limit cannot be verified because the model has no price entry or a provider omits usage, the next request stops rather than reporting an unsafe zero cost. The ledger never stores prompts, responses, tool payloads, credentials, or filesystem paths.
+Budgets are process-local guardrails. The ledger uses provider-reported tokens and the selected model’s configured price. A fallback must also pass the price guard. Missing provider usage can leave the cost of failed attempts unknown. If a configured cost limit cannot be verified because the model has no price entry or a provider omits usage, the next request stops rather than reporting an unsafe zero cost. The ledger never stores prompts, responses, tool payloads, credentials, or filesystem paths.
 
 ### Speed modes and latency benchmark
 
@@ -853,16 +870,33 @@ PR creation additionally requires an authenticated GitHub CLI session and an
 upstream branch. The CLI never adds `--force`, never sends shell command strings
 to a shell, and does not print `gh auth status` output or tokens.
 
+### Monitor team execution
+
+Open **Team board** in Desktop from the same project root while `:team` runs. The board tracks dependency stages and the final review or merge outcome. Task IDs are local aliases, and model labels are filtered. Neither task instructions nor worker replies are written to board history. The CLI retains control over its own approvals, retry, cancellation and `:team apply`.
+
+The separate [coding evaluation runner](../../evals/README.md#coding-evaluations) is a repository script. Run `pnpm eval:code --list` to see available model IDs without contacting a provider.
+
 ### Confirmed project memory
 
 Project-scoped memory is explicit and separate from the conversation transcript:
 
 ```text
 :memory
+:memory suggest
+:memory suggest "Decision: We adopted SQLite for offline caching."
+:memory accept <suggestion-id> --context
 :memory add --source "team docs" --confidence high "Run focused tests before the full suite"
+:memory add --context "Use Vitest for checkout integration tests"
 :memory search "focused tests"
+:memory recall checkout
+:memory context <memory-id> on
+:memory context <memory-id> off
 :memory forget memory-1234
 ```
+
+Suggestions are generated locally from an optional text snippet or from README.md, AGENTS.md, docs/architecture.md and up to four Markdown records under docs/adr. A scan reads at most 64 KiB and 2,048 lines per source. It proposes up to twelve notes and excludes code blocks and suspicious content. Review each proposed fact and its source. Re-scanning replaces the suggestions. A proposal expires after ten minutes and its source is rechecked before saving.
+
+Notes remain local unless you explicitly choose `--context` or enable a saved note. Only an exact `y` or `yes` confirms a CLI change. The `recall` command previews relevant enabled notes without calling the model. Relevance uses English tokens and Chinese character pairs with confidence and recency as tie breakers. At most five entries and 4 KiB of reference text accompany one user turn. A model can quote what it sees, so responses may contain details from notes.
 
 The slash aliases are accepted. Listing and searching are read-only. Adding or
 forgetting a record asks for confirmation; each saved record has a bounded note,
@@ -872,7 +906,7 @@ are stored or displayed, and the store never saves raw tool output or the full
 conversation prompt. By default the store is kept in the user state directory
 under a project hash; `--project-state` stores it at
 `.dev-agent/project-memory.json`, and `DEV_AGENT_PROJECT_MEMORY_FILE` can select
-a bounded test or deployment location.
+a bounded test or deployment location. A separate user-level grant file under `~/.dev-agent/project-memory/context/` binds permission to the project, file and exact note. Changing the note invalidates the grant. Version 1 notes stay readable and start with recall off.
 
 `Ctrl-C` cancels the request that is in flight (through the same abort path the
 desktop uses) and exits with status `130`; it also exits immediately when the CLI

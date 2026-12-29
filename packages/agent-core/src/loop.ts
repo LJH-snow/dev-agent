@@ -166,6 +166,10 @@ export interface RunOptions {
    * visible user prompt.
    */
   readonly attachedContext?: string;
+  /** Temporary untrusted data for this user message only. Never sent as system instructions. */
+  readonly userReference?: string;
+  /** For a review-first client, finish a Plan turn after emitting the reviewed change set. */
+  readonly stopAfterPlanReview?: boolean;
   /**
    * Omits tool schemas and refuses any tool call for this run. This is useful
    * for narrowly identified conversational turns where tool context would
@@ -200,6 +204,7 @@ interface RunState {
   readonly mode: "normal" | "plan";
   readonly toolAccess: "all" | "none";
   readonly attachedContext?: string;
+  readonly userReference?: { readonly id: string; readonly text: string };
   readonly budget?: BudgetTracker;
   totalUsage: ChatUsage | undefined;
   streamingAnnounced: boolean;
@@ -304,9 +309,19 @@ export class AgentLoop {
     input: string,
     options: RunOptions = {}
   ): Promise<AgentContext> {
+    const work = () => this.runTurn(context, input, options);
+    return this.model.withTurn ? this.model.withTurn(input, work) : work();
+  }
+
+  private async runTurn(
+    context: AgentContext,
+    input: string,
+    options: RunOptions,
+  ): Promise<AgentContext> {
     const runId = options.runId ?? `run-${randomUUID()}`;
     const memory = context.memory;
-    await memory.append(createMemoryEntry("user", input));
+    const userEntry = createMemoryEntry("user", input);
+    await memory.append(userEntry);
     await this.loadSummary(memory);
     if (!this.startedEventSessions.has(context.sessionId)) {
       this.startedEventSessions.add(context.sessionId);
@@ -328,6 +343,7 @@ export class AgentLoop {
     };
     let updatedAt = new Date().toISOString();
     let completed = false;
+    let reviewReady = false;
     let loopError: string | undefined;
     const repeatedToolFailures = new Map<string, number>();
     const runState: RunState = {
@@ -336,6 +352,7 @@ export class AgentLoop {
       runId,
       mode: options.mode ?? "normal",
       toolAccess: options.toolAccess ?? "all",
+      ...(options.userReference ? { userReference: { id: userEntry.id, text: options.userReference } } : {}),
       ...(options.attachedContext?.trim()
         ? { attachedContext: options.attachedContext }
         : {}),
@@ -596,9 +613,10 @@ export class AgentLoop {
           let result = executionResult.output;
           if (runState.mode === "plan" && call.name === "filesystem" && !executionResult.failed) {
             const review = parsePlanReviewResult(result);
-            if (review) {
+            if (review && !reviewReady) {
               try {
                 this.onPlanReview?.(review, context, runId);
+                reviewReady = !!(options.stopAfterPlanReview && this.onPlanReview && review.files.length);
               } catch {
                 // Plan observers are presentation-only and must never change
                 // the model/tool result.
@@ -689,7 +707,7 @@ export class AgentLoop {
             text: completion.content,
           }, runId);
         }
-        completed = toolCalls.length === 0;
+        completed = reviewReady || toolCalls.length === 0;
       }
 
       if (loopError) {
@@ -970,7 +988,11 @@ export class AgentLoop {
       });
     }
     for (const entry of selection.entries) {
-      messages.push(toChatMessage(entry));
+      const reference = runState.userReference;
+      const message = toChatMessage(entry);
+      messages.push(reference && message.role === "user" && entry.id === reference.id
+        ? { ...message, content: message.content + "\n\n" + reference.text }
+        : message);
     }
     return messages;
   }

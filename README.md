@@ -78,6 +78,22 @@ re-checks approval and binds reviewed inputs before running a project tool. See
 opt-in usage.
 
 
+## Team board and coding evaluations
+
+Open **Team board** above the Desktop chat to inspect live task dependencies, usage, conflicts and validation for the project's CLI `:team` runs, or to start a three-role read-only planning session. Open **Code evals** to compare one or two configured models on six JavaScript tasks and export a JSON report. Run `pnpm eval:code --list` from this repository for the case and model IDs. See [scoring and isolation](evals/README.md#coding-evaluations).
+
+Choose **Repeat run** on a saved coding report to reproduce its settings. Desktop can compare scores with an earlier baseline. In the CLI, `pnpm eval:code --from RUN_ID` previews the setup, and `pnpm eval:code --compare BASE_ID,NEW_ID` compares existing reports locally. See [repeat and compare](evals/README.md#repeat-and-compare).
+
+## Project memory and model routing
+
+The CLI and Desktop share [confirmed project notes](apps/cli/README.md#confirmed-project-memory). Extract architecture, conventions and decisions locally, then approve individual notes for storage and optional recall. Configure [model routing](apps/cli/README.md#adaptive-model-routing-and-session-budgets) with named profiles to use different models for short, standard and complex requests. See the [two-model local example](configs/model-routing.local.example.json).
+
+To favor measured performance on bug fixes, features or refactoring, enable **Inspector → Model routing → Use coding evaluations** or run `:route eval on`. This optional preference can favor a more expensive model within the configured budget. Use **Preview draft** or `dev-agent --preview-route "Fix checkout rounding" --json` to inspect the choice without calling a model. See [which comparisons qualify](evals/README.md#use-results-for-routing).
+
+## Issue development and CI repairs
+
+The [Desktop workflow](apps/desktop/README.md#develop-from-a-github-issue) can preview a GitHub Issue, plan a change in an isolated worktree, compare checks before and after Apply, and export a local PR draft. New CI repair tasks retain their comparison across server restarts. GitHub access is opt-in and read-only.
+
 ## Native macOS Desktop shell
 
 On macOS, the repository can also be opened as a native `Signal Loom Desktop`
@@ -327,6 +343,8 @@ root `pnpm test` runs workspace package suites one package at a time; each
 package retains its own configured Node test concurrency. This avoids
 cross-package child-process contention in integration-style tests without
 skipping suites or changing their assertions.
+
+The CLI and Desktop package tests preload `scripts/isolated-test-home.mjs` so they use temporary application data and avoid inherited model credentials. When running individual tests, use the same preload. For example, after building the workspace and compiling the Desktop tests, run `node --test --import ./scripts/isolated-test-home.mjs apps/desktop/tests-dist/team-eval-routes.test.js` from the repository root. Integration files that construct live chat sessions also import the isolation helper directly.
 
 To catch Linux-only compile errors while developing on macOS:
 

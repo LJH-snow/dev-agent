@@ -1,3 +1,4 @@
+import "../../../scripts/isolated-test-home.mjs";
 import assert from "node:assert/strict";
 import { Agent, request as httpRequest } from "node:http";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -805,6 +806,8 @@ test("POST /api/chat rejects a new session after the registry limit", async () =
   process.env.DEV_AGENT_SESSION_DIR = directory;
   let createdSessions = 0;
   const server = createDesktopServer({
+    // The last request targets the default session, which must also stay off the local model.
+    session: fakeSession(),
     createSession() {
       createdSessions += 1;
       return {
@@ -844,6 +847,7 @@ test("POST /api/chat rejects a new session after the registry limit", async () =
       body: JSON.stringify({ message: "still available" }),
     });
     assert.equal(existingResponse.status, 200);
+    assert.match(await existingResponse.text(), /event: done/);
     assert.equal(createdSessions, 255);
   } finally {
     if (previousSessionDir === undefined) {

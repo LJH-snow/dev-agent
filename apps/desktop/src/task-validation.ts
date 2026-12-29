@@ -1,12 +1,15 @@
 import { randomUUID } from "node:crypto";
 
 import type {
-  ValidationCheck,
   ValidationCheckResult,
   ValidationPlan,
   ValidationResult,
   ValidationStatus,
 } from "@dev-agent/agent-core";
+import {
+  baselineWorkspace, compareBaseline, inWorkspace, planKey, recordBaseline, validBaselinePaths,
+  type BaselineComparison, type BaselineSummary, type CheckDelta, type TaskBaseline,
+} from "./task-baseline.js";
 
 const maxFailureSummaryBytes = 8 * 1024;
 const maxReasonBytes = 768;
@@ -20,9 +23,11 @@ const tokenShapePattern = /\b(?:sk|pk|gh[pousr]|xox[baprs])[-_][A-Za-z0-9_-]{12,
 export type TaskValidationState = "idle" | "running" | ValidationStatus;
 export type TaskValidationCheckState = "pending" | ValidationStatus;
 export type TaskValidationPolicy = "fast" | "default" | "strict" | "unknown";
-export type TaskValidationMode = "all" | "failed";
+export type TaskValidationMode = "all" | "failed" | "baseline";
 
 export interface TaskValidationCheckSnapshot {
+  readonly baseline?: CheckDelta;
+  readonly newTestFailures?: number;
   readonly id: string;
   readonly label: string;
   readonly state: TaskValidationCheckState;
@@ -36,6 +41,7 @@ export interface TaskValidationCheckSnapshot {
  * are intentionally not part of this public projection.
  */
 export interface TaskValidationSnapshot {
+  readonly baseline?: BaselineSummary;
   readonly sessionId: string;
   readonly state: TaskValidationState;
   readonly policy: TaskValidationPolicy;
@@ -86,7 +92,7 @@ interface TaskValidationRun {
   snapshot: TaskValidationSnapshot;
   finished: boolean;
   cancelRequested: boolean;
-  retentionTimer?: NodeJS.Timeout;
+  discard?: boolean;
 }
 
 function boundedText(value: unknown, maxBytes: number): string {
@@ -126,7 +132,7 @@ function safePolicy(value: unknown): TaskValidationPolicy {
 }
 
 function safeMode(value: unknown): TaskValidationMode {
-  return value === "failed" ? "failed" : "all";
+  return value === "failed" || value === "baseline" ? value : "all";
 }
 
 function safeSessionId(value: string): string {
@@ -155,13 +161,19 @@ function projectCheck(check: ValidationCheckResult): TaskValidationCheckSnapshot
   };
 }
 
-function failureSummary(result: ValidationResult): string | undefined {
+function failureSummary(result: ValidationResult, comparison?: BaselineComparison): string | undefined {
   const lines = result.checks
-    .filter((check) => check.status === "failed" || check.status === "blocked")
     .slice(0, maxChecks)
-    .map((check) => {
+    .map((check, i) => {
+      const row = comparison?.rows?.[i];
+      return { check, row, priority: row?.baseline === "added" || !!row?.newTestFailures };
+    })
+    .filter(({ check }) => check.status === "failed" || check.status === "blocked")
+    .sort((a, b) => Number(b.priority) - Number(a.priority))
+    .map(({ check, row, priority }) => {
       const reason = safeReason(check.reason ?? check.error) ?? "check did not pass";
-      return `- ${boundedText(check.label, 256)}: ${reason}`;
+      const prefix = priority ? "[new failure] " : row?.baseline === "existing" ? "[previously failing check] " : "";
+      return `- ${prefix}${boundedText(check.label, 256)}: ${reason}`;
     });
   if (lines.length === 0 && result.status === "blocked") {
     const reason = safeReason(result.reason) ?? "validation was blocked";
@@ -169,6 +181,29 @@ function failureSummary(result: ValidationResult): string | undefined {
   }
   if (lines.length === 0) return undefined;
   return boundedText(lines.join("\n"), maxFailureSummaryBytes);
+}
+
+function completedSnapshot(
+  snapshot: TaskValidationSnapshot,
+  result: ValidationResult,
+  comparison?: BaselineComparison,
+): TaskValidationSnapshot {
+  const finishedAt = new Date().toISOString();
+  const failure = failureSummary(result, comparison);
+  return {
+    ...snapshot,
+    state: snapshot.cancelRequested ? "blocked" : result.status,
+    summary: boundedText(result.summary, 512),
+    checks: result.checks.slice(0, maxChecks).map((check, i) => ({
+      ...projectCheck(check), ...comparison?.rows?.[i],
+    })),
+    finishedAt,
+    durationMs: Number.isFinite(result.durationMs) && result.durationMs >= 0
+      ? Math.floor(result.durationMs)
+      : Math.max(0, Date.parse(finishedAt) - Date.parse(snapshot.startedAt ?? finishedAt)),
+    ...(comparison ? { baseline: comparison.summary } : {}),
+    ...(failure ? { failureSummary: failure } : {}),
+  };
 }
 
 function idleSnapshot(sessionId: string, policy: TaskValidationPolicy): TaskValidationSnapshot {
@@ -183,9 +218,35 @@ function idleSnapshot(sessionId: string, policy: TaskValidationPolicy): TaskVali
   };
 }
 
+/** Replacing or clearing a run must immediately release old case fingerprints and timers. */
+class RecentTaskState<T> {
+  private readonly entries = new Map<string, { value: T; timer: NodeJS.Timeout }>();
+
+  get(sessionId: string): T | undefined {
+    return this.entries.get(sessionId)?.value;
+  }
+
+  set(sessionId: string, value: T): void {
+    this.delete(sessionId);
+    const timer = setTimeout(() => this.entries.delete(sessionId), retainedRunLifetimeMs);
+    timer.unref();
+    this.entries.set(sessionId, { value, timer });
+  }
+
+  delete(sessionId: string): void {
+    clearTimeout(this.entries.get(sessionId)?.timer);
+    this.entries.delete(sessionId);
+  }
+
+  clear(): void {
+    for (const id of this.entries.keys()) this.delete(id);
+  }
+}
+
 export class DesktopTaskValidationManager {
   private readonly active = new Map<string, TaskValidationRun>();
-  private readonly retained = new Map<string, TaskValidationSnapshot>();
+  private readonly retained = new RecentTaskState<TaskValidationSnapshot>();
+  private readonly baselines = new RecentTaskState<TaskBaseline>();
 
   get(sessionId: string, policy: TaskValidationPolicy = "unknown"): TaskValidationSnapshot {
     const active = this.active.get(sessionId);
@@ -202,13 +263,43 @@ export class DesktopTaskValidationManager {
   }
 
   clear(sessionId: string): void {
+    this.baselines.delete(sessionId);
+    this.retained.delete(sessionId);
     const run = this.active.get(sessionId);
     if (run) {
-      run.cancelRequested = true;
-      run.controller.abort();
-      return;
+      run.discard = true;
+      this.cancel(sessionId);
     }
-    this.retained.delete(sessionId);
+  }
+
+  discardBaseline(sessionId: string): void {
+    this.baselines.delete(sessionId);
+    if (this.get(sessionId).mode === "baseline") this.clear(sessionId);
+  }
+
+  /** Reuse the reviewed apply's own validation, without running a second set of checks. */
+  async compareApplied(
+    sessionId: string,
+    result: ValidationResult,
+    policy: TaskValidationPolicy,
+    workspace: string,
+    changedPaths: readonly string[],
+  ): Promise<TaskValidationSnapshot | undefined> {
+    const baseline = this.baselines.get(sessionId);
+    if (this.active.has(sessionId)) return undefined;
+    const previous = this.retained.get(sessionId);
+    const current = baseline ? await baselineWorkspace(workspace, changedPaths) : undefined;
+    if (this.baselines.get(sessionId) !== baseline || this.active.has(sessionId)
+      || this.retained.get(sessionId) !== previous) return undefined;
+    const comparison = baseline
+      ? compareBaseline(baseline, current?.key, planKey(policy, changedPaths, result.checks), result)
+      : undefined;
+    const snapshot = completedSnapshot({
+      ...idleSnapshot(sessionId, policy), runId: randomUUID(), changedFiles: changedPaths.length,
+      validationId: boundedText(result.validationId, 160),
+    }, result, comparison);
+    this.retained.set(sessionId, snapshot);
+    return snapshot;
   }
 
   async start(
@@ -218,6 +309,7 @@ export class DesktopTaskValidationManager {
     changedPaths: readonly string[],
     policy: TaskValidationPolicy = "unknown",
     mode: TaskValidationMode = "all",
+    workspace?: string,
   ): Promise<TaskValidationSnapshot> {
     const selectedMode = safeMode(mode);
     if (this.active.has(sessionId)) {
@@ -234,6 +326,15 @@ export class DesktopTaskValidationManager {
       throw new TaskValidationError("The changed-file list is too large to validate.", 413, "task-validation-too-many-files");
     }
     const previous = this.retained.get(sessionId);
+    if (selectedMode === "baseline") {
+      if (!validBaselinePaths(changedPaths)) {
+        throw new TaskValidationError("A baseline needs safe, distinct planned paths.", 400, "task-baseline-invalid-paths");
+      }
+      if (changedFiles !== 0) {
+        throw new TaskValidationError("Capture a baseline before editing this task.", 409, "task-baseline-dirty");
+      }
+      this.baselines.delete(sessionId);
+    }
     if (selectedMode === "failed" && !hasFailedChecks(previous)) {
       throw new TaskValidationError(
         "There are no failed or blocked checks to rerun.",
@@ -274,11 +375,21 @@ export class DesktopTaskValidationManager {
 
     try {
       const validationId = `task-validation:${runId}`;
+      const binding = selectedMode === "baseline" || this.baselines.get(sessionId)
+        ? await baselineWorkspace(workspace) : undefined;
+      if (selectedMode === "baseline") {
+        if (!binding) throw new TaskValidationError("Cannot verify this task workspace.", 409, "task-baseline-invalid-workspace");
+        if (!binding.clean) throw new TaskValidationError("Capture a baseline before editing this task.", 409, "task-baseline-dirty");
+      }
       const preparedPlan = await session.prepareTaskValidation(changedPaths, { validationId });
       if (this.active.get(sessionId) !== run) {
         throw new TaskValidationError("Task validation was superseded.", 409, "task-validation-superseded");
       }
       const plan = selectPlan(preparedPlan, selectedMode, previous);
+      if (selectedMode === "baseline" && (plan.status !== "ready" || preparedPlan.checks.length > maxChecks
+        || !planKey(policy, changedPaths, plan.checks) || !workspace || !await inWorkspace(workspace, plan.checks))) {
+        throw new TaskValidationError("No comparable checks for this task.", 409, "task-baseline-invalid-plan");
+      }
       run.snapshot = {
         ...run.snapshot,
         validationId: boundedText(plan.validationId, 160),
@@ -286,7 +397,7 @@ export class DesktopTaskValidationManager {
         checks: pendingChecks(plan),
       };
       resolvePlan();
-      void this.execute(run, session, plan);
+      void this.execute(run, session, plan, workspace, binding?.key, changedPaths);
       return run.snapshot;
     } catch (error) {
       resolvePlan();
@@ -303,7 +414,7 @@ export class DesktopTaskValidationManager {
         failureSummary: boundedText(`- ${safeReason(message) ?? "validation could not be prepared"}`, maxFailureSummaryBytes),
       };
       this.active.delete(sessionId);
-      this.retain(run);
+      if (!run.discard) this.retained.set(sessionId, run.snapshot);
       if (error instanceof TaskValidationError) throw error;
       return run.snapshot;
     }
@@ -334,32 +445,54 @@ export class DesktopTaskValidationManager {
   }
 
   closeAll(): void {
-    for (const sessionId of this.active.keys()) this.cancel(sessionId);
-    for (const run of this.active.values()) {
-      if (run.retentionTimer) clearTimeout(run.retentionTimer);
+    for (const sessionId of this.active.keys()) this.clear(sessionId);
+    this.retained.clear();
+    this.baselines.clear();
+  }
+
+  private async comparison(
+    run: TaskValidationRun,
+    plan: ValidationPlan,
+    result: ValidationResult,
+    workspace: string | undefined,
+    workspaceKey: string | undefined,
+    paths: readonly string[],
+  ): Promise<BaselineComparison | undefined> {
+    const before = this.baselines.get(run.sessionId);
+    if (run.mode !== "baseline" && !before) return undefined;
+    if (run.mode === "failed") return { summary: { status: "inconclusive", reason: "partial-run" } };
+    const current = await baselineWorkspace(workspace, before ? paths : undefined);
+    if (run.cancelRequested) return { summary: { status: "inconclusive", reason: "cancelled" } };
+    if (!current || workspaceKey !== current.key || (run.mode === "baseline" && !current.clean)) {
+      return { summary: { status: "inconclusive", reason: "workspace-changed" } };
     }
+    const key = planKey(run.policy, paths, result.checks);
+    if (!key || key !== planKey(run.policy, paths, plan.checks)
+      || plan.validationId !== result.validationId || plan.changeSetId !== result.changeSetId) {
+      return { summary: { status: "inconclusive", reason: "incomplete" } };
+    }
+    if (before) {
+      if (this.baselines.get(run.sessionId) !== before) return { summary: { status: "inconclusive", reason: "incomplete" } };
+      return compareBaseline(before, current.key, key, result);
+    }
+    const baseline = recordBaseline(current.key, key, result);
+    if (!baseline) return { summary: { status: "inconclusive", reason: "incomplete" } };
+    this.baselines.set(run.sessionId, baseline);
+    return { summary: { status: "captured", capturedAt: baseline.capturedAt } };
   }
 
   private async execute(
     run: TaskValidationRun,
     session: TaskValidationSession,
     plan: ValidationPlan,
+    workspace: string | undefined,
+    workspaceKey: string | undefined,
+    paths: readonly string[],
   ): Promise<void> {
     try {
       const result = await session.runTaskValidation(plan, { signal: run.controller.signal });
-      const finishedAt = new Date().toISOString();
-      run.snapshot = {
-        ...run.snapshot,
-        state: result.status,
-        summary: boundedText(result.summary, 512),
-        checks: result.checks.slice(0, maxChecks).map(projectCheck),
-        finishedAt,
-        durationMs: Number.isFinite(result.durationMs) && result.durationMs >= 0
-          ? Math.floor(result.durationMs)
-          : Math.max(0, Date.parse(finishedAt) - Date.parse(run.startedAt)),
-        ...(failureSummary(result) === undefined ? {} : { failureSummary: failureSummary(result) }),
-        ...(run.cancelRequested ? { cancelRequested: true } : {}),
-      };
+      const comparison = await this.comparison(run, plan, result, workspace, workspaceKey, paths);
+      run.snapshot = completedSnapshot(run.snapshot, result, comparison);
     } catch (error) {
       const finishedAt = new Date().toISOString();
       const reason = error instanceof Error ? error.message : String(error);
@@ -375,17 +508,8 @@ export class DesktopTaskValidationManager {
     } finally {
       run.finished = true;
       this.active.delete(run.sessionId);
-      this.retain(run);
+      if (!run.discard) this.retained.set(run.sessionId, run.snapshot);
     }
-  }
-
-  private retain(run: TaskValidationRun): void {
-    this.retained.set(run.sessionId, run.snapshot);
-    if (run.retentionTimer) clearTimeout(run.retentionTimer);
-    run.retentionTimer = setTimeout(() => {
-      if (this.retained.get(run.sessionId)?.runId === run.runId) this.retained.delete(run.sessionId);
-    }, retainedRunLifetimeMs);
-    run.retentionTimer.unref();
   }
 }
 

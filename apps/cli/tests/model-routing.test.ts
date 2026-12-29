@@ -66,6 +66,20 @@ test("adaptive provider routes actual requests and does not reclassify tool outp
   assert.equal(provider.model, "manual:balanced");
 });
 
+test("a session can explicitly opt into local comparison scores without changing routing mode", () => {
+  const routing = new ModelRoutingController();
+  const budget = new SessionModelBudget();
+  const changes: boolean[] = [];
+  const session = { setUseEvaluations(value: boolean) { changes.push(value); return true; } };
+  assert.match(executeModelRoutingCommand(":route eval on", routing, budget, session)!, /enabled/i);
+  assert.match(executeModelRoutingCommand("/route eval off", routing, budget, session)!, /disabled/i);
+  assert.match(executeModelRoutingCommand(":route eval yes", routing, budget, session)!, /Usage/);
+  assert.match(executeModelRoutingCommand(":route eval on", routing, budget)!, /unavailable/i);
+  assert.deepEqual(changes, [true, false]);
+  assert.equal(routing.mode, "auto");
+  assert.equal(budget.snapshot().requests, 0);
+});
+
 test("routing config validates nested limits and never echoes rejected values", () => {
   assert.deepEqual(resolveModelRoutingConfig(undefined), { profiles: {}, budget: {} });
   assert.deepEqual(resolveModelRoutingConfig({
@@ -99,4 +113,34 @@ test("budget commands set explicit limits without discarding recorded spending",
   assert.match(executeModelRoutingCommand(":budget cost NaN", routing, budget)!, /Usage/);
   assert.match(executeModelRoutingCommand(":budget duration 25", routing, budget)!, /25/);
   assert.equal(budget.snapshot().limits.maxDurationMs, 25);
+});
+
+test("profile lists are bounded and cannot silently repeat or skip invalid targets", () => {
+  const profiles = { fast: "local", deep: ["deliberate", "review"] };
+  assert.deepEqual(resolveModelRoutingConfig({ profiles }).profiles, profiles);
+  for (const values of [[], ["a", " a "], ["a", 1], [""], ["bad\nname"], Array.from({ length: 9 }, (_, i) => "p" + i)]) {
+    assert.throws(() => resolveModelRoutingConfig({ profiles: { fast: values } }), /routing profile/i);
+  }
+});
+
+test("routing selects a priced candidate before checking a previously unpriced initial model", async () => {
+  const speed = new ModelSpeedModeController();
+  const controller = new ModelRoutingController(speed);
+  const budget = new SessionModelBudget({ maxCostUsd: 0.01 }, {
+    expensive: { inputPerMillion: 100, outputPerMillion: 100 },
+    cheap: { inputPerMillion: 0.4, outputPerMillion: 1 },
+  });
+  const create = (model: string): ModelProvider => ({
+    id: "ollama", model,
+    async chat() { return { content: model, usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 } }; },
+  });
+  const decisions: string[] = [];
+  const provider = new AdaptiveModelProvider({
+    initial: create("unpriced"), controller, budget, profiles: { deep: ["expensive", "cheap"] },
+    resolveProfile: create, onRoute: ({ selection }) => decisions.push(selection),
+  });
+  assert.equal((await provider.chat([{ role: "user", content: "debug a deadlock" }])).content, "cheap");
+  assert.deepEqual(decisions, ["budget"]);
+  assert.equal(budget.snapshot().estimatedCostUsd, 0.000014);
+  assert.match(executeModelRoutingCommand(":route", controller, budget), /budget/);
 });

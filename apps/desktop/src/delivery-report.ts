@@ -4,7 +4,7 @@ import type { TaskValidationSnapshot } from "./task-validation.js";
 const MAX_REPORT_BYTES = 64 * 1024;
 const MAX_FILES = 100;
 const MAX_CHECKS = 64;
-const TOKEN = /\b(?:sk|pk|gh[pousr]|xox[baprs])[-_][A-Za-z0-9_-]{12,}\b/giu;
+const TOKEN = /\b(?:github_pat|sk|pk|gh[pousr]|xox[baprs])[-_][A-Za-z0-9_-]{12,}\b/giu;
 const SECRET = /\b((?:api[_-]?key|access[_-]?token|authorization|cookie|password|passphrase|secret|token|private[_-]?key)\s*[:=]\s*)[^\s,;]+/giu;
 const BEARER = /\bBearer\s+\S+/giu;
 
@@ -58,6 +58,7 @@ export interface DeliveryReport {
   readonly validation: {
     readonly state: string;
     readonly policy: string;
+    readonly baseline?: TaskValidationSnapshot["baseline"];
     readonly checks: readonly { readonly label: string; readonly state: string; readonly reason?: string }[];
   };
   readonly caveats: readonly string[];
@@ -72,7 +73,8 @@ export function buildDeliveryReport(
   runtime: { readonly active: boolean } = { active: false },
   remoteCiVerification?: DeliveryReportRemoteCiVerification,
 ): DeliveryReport {
-  const validationState = state(validation?.state, ["running", "passed", "failed", "blocked", "skipped"], "not-run");
+  const baselineOnly = validation?.mode === "baseline";
+  const validationState = baselineOnly ? "not-run" : state(validation?.state, ["running", "passed", "failed", "blocked", "skipped"], "not-run");
   const ignoredPaths = Math.max(0, Math.min(100_000, Number(workspace.ignoredPaths) || 0));
   const visibleFiles = (diff?.files ?? []).filter((file) => !file.groups.includes("ignored"));
   const fileTruncated = Boolean(diff?.truncated || diff?.filesTruncated || visibleFiles.length > MAX_FILES);
@@ -92,7 +94,7 @@ export function buildDeliveryReport(
     status: fileStatus(file.status),
     groups: file.groups.filter((group) => ["committed", "staged", "unstaged", "untracked"].includes(group)).slice(0, 4),
   }));
-  const checks = (validation?.checks ?? []).slice(0, MAX_CHECKS).map((check) => ({
+  const checks = (baselineOnly ? [] : validation?.checks ?? []).slice(0, MAX_CHECKS).map((check) => ({
     label: safeText(check.label, 256),
     state: state(check.state, ["pending", "passed", "failed", "blocked", "skipped"], "unknown"),
     ...(check.reason ? { reason: safeText(check.reason, 384) } : {}),
@@ -107,7 +109,8 @@ export function buildDeliveryReport(
       dirty: workspace.dirty === true,
     },
     files, filesTruncated: fileTruncated,
-    validation: { state: validationState, policy: state(validation?.policy, ["fast", "default", "strict"], "unknown"), checks },
+    validation: { state: validationState, policy: state(validation?.policy, ["fast", "default", "strict"], "unknown"), checks,
+      ...(validation?.baseline ? { baseline: validation.baseline } : {}) },
     caveats,
     ...(remoteCiVerification ? {
       remoteCiVerification: {
@@ -136,6 +139,7 @@ export function renderDeliveryReportMarkdown(report: DeliveryReport): string {
     "", "## Validation (actual recorded run)",
     `Result: ${report.validation.state}; policy: ${report.validation.policy}`,
     ...(report.validation.checks.length ? report.validation.checks.map((check) => `- ${check.label}: ${check.state}${check.reason ? ` — ${check.reason}` : ""}`) : ["- No recorded checks."]),
+    ...baselineLines(report.validation.baseline),
     ...(verification ? [
       "", "## Remote CI verification (read-only, human-initiated)",
       `Verdict: ${verification.verdict}; PR: ${verification.prUrl}`,
@@ -148,5 +152,50 @@ export function renderDeliveryReportMarkdown(report: DeliveryReport): string {
   ];
   const markdown = lines.join("\n");
   if (Buffer.byteLength(markdown, "utf8") > MAX_REPORT_BYTES) throw new Error("delivery report exceeds size limit");
+  return markdown;
+}
+
+function baselineLines(summary: TaskValidationSnapshot["baseline"]): string[] {
+  if (!summary) return [];
+  if (summary.status === "captured") return ["Baseline captured before changes. Post-change validation has not run."];
+  const lines = ["", "## Failure comparison"];
+  if (summary.status !== "compared") lines.push("Inconclusive comparison. Missing evidence is not a passing result.");
+  for (const [label, counts] of [["Checks", summary.checks], ["Test cases", summary.tests]] as const) {
+    if (counts) lines.push(`- ${label}: ${counts.added} new, ${counts.fixed} fixed, ${counts.existing} pre-existing, ${counts.unknown} unknown`);
+  }
+  if (summary.testTotals) {
+    const { before, after } = summary.testTotals;
+    lines.push(`- Comparable tests: ${before.passed} → ${after.passed} passed, ${before.failed} → ${after.failed} failed`);
+  }
+  return lines;
+}
+
+// Delivery fields have already been escaped for Markdown prose. Within
+// inline code those backslashes would be visible parts of the filename.
+function draftCode(value: string): string {
+  return "`" + value.replace(/\\(.)/gu, "$1")
+    .replaceAll("`", "ʼ").replaceAll("@", "＠").replaceAll("<", "‹").replaceAll(">", "›") + "`";
+}
+
+/** A local draft deliberately excludes raw check reasons, logs, issue content and session IDs. */
+export function renderPullRequestDraft(report: DeliveryReport, issueUrl: string): string {
+  const lines = [
+    "# Proposed changes for issue #" + issueUrl.split("/").at(-1),
+    "", "Related issue: " + issueUrl,
+    "", "## Changes",
+    ...report.files.map(file => `- ${draftCode(file.path)} (${file.status})`),
+    ...(!report.files.length ? ["No changes recorded yet."] : []),
+    ...(report.filesTruncated ? ["Partial file list. Review the full diff before sharing."] : []),
+    "", "## Verification",
+    "Last local task validation: " + report.validation.state,
+    ...report.validation.checks.map(check => `- ${draftCode(check.label)} — ${check.state}`),
+    ...baselineLines(report.validation.baseline),
+    "", "## Review",
+    "- [ ] Verify issue acceptance criteria and review the complete diff.",
+    "- [ ] Verify the checks on the final commit before merging.",
+    "",
+  ];
+  const markdown = lines.join("\n");
+  if (Buffer.byteLength(markdown, "utf8") > MAX_REPORT_BYTES) throw new Error("PR draft exceeds size limit");
   return markdown;
 }

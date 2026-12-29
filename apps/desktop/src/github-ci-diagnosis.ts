@@ -5,10 +5,11 @@ import { normalizeGitHubPrTarget, type GitHubPrTarget } from "./github-pr-review
 const executeFile = promisify(execFile);
 const SHA = /^[a-f0-9]{40}$/iu;
 const MAX_CHECKS = 64;
+const CHECK_LABEL_LIMIT = 160;
 const MAX_RUNS = 3;
 const MAX_LOG_BYTES = 24 * 1024;
 const MAX_RESPONSE_BYTES = 96 * 1024;
-const TOKEN = /\b(?:gh[pousr]|sk|pk|xox[baprs])[-_][A-Za-z0-9_-]{12,}\b/giu;
+const TOKEN = /\b(?:github_pat|gh[pousr]|sk|pk|xox[baprs])[-_][A-Za-z0-9_-]{12,}\b/giu;
 const SECRET = /\b((?:api[_-]?key|access[_-]?token|authorization|cookie|password|passphrase|secret|token)\s*[:=]\s*)[^\s,;]+/giu;
 const BEARER = /\bBearer\s+\S+/giu;
 
@@ -39,18 +40,27 @@ export interface CiDiagnosisSnapshot {
   readonly checks: readonly { readonly name: string; readonly state: "passed" | "failed" | "pending" | "unknown"; readonly workflow: string; readonly url: string }[];
   readonly runs: readonly { readonly id: number; readonly name: string; readonly url: string; readonly failedLog: string; readonly logTruncated: boolean }[];
   readonly truncated: boolean;
+  readonly checksIncomplete?: true;
 }
 export type CiDiagnosisResult = { readonly ok: true; readonly snapshot: CiDiagnosisSnapshot } | { readonly ok: false; readonly code: "opt-in-required" | "invalid-target" | "cli-unavailable" | "request-failed" | "response-too-large" | "malformed-response" };
+
+/** External checks may have no workflow. A missing name or clipped label loses identity. */
+export function hasUsableCheckIdentity(check: { name?: unknown; workflow?: unknown }): boolean {
+  return typeof check.name === "string" && check.name.length <= CHECK_LABEL_LIMIT && check.name.trim() !== ""
+    && (check.workflow == null || (typeof check.workflow === "string" && check.workflow.length <= CHECK_LABEL_LIMIT));
+}
 
 export function normalizeCiDiagnosisSnapshot(value: unknown): CiDiagnosisSnapshot | undefined {
   if (!isRecord(value) || value.readOnly !== true || typeof value.headSha !== "string" || !SHA.test(value.headSha)
     || typeof value.stale !== "boolean" || !Array.isArray(value.checks) || !Array.isArray(value.runs)) return undefined;
   const target = normalizeGitHubPrTarget(value.target);
   if (!target) return undefined;
+  let checksIncomplete = value.checksIncomplete === true;
   const checks = value.checks.slice(0, MAX_CHECKS).flatMap((item) => {
     if (!isRecord(item)) return [];
+    if (!hasUsableCheckIdentity(item)) checksIncomplete = true;
     const state: "passed" | "failed" | "pending" | "unknown" = item.state === "passed" || item.state === "failed" || item.state === "pending" ? item.state : "unknown";
-    return [{ name: safe(item.name, 160), state, workflow: safe(item.workflow, 160), url: safeUrl(item.url, target) }];
+    return [{ name: safe(item.name, CHECK_LABEL_LIMIT), state, workflow: safe(item.workflow, CHECK_LABEL_LIMIT), url: safeUrl(item.url, target) }];
   });
   const runs = value.runs.slice(0, MAX_RUNS).flatMap((item) => {
     if (!isRecord(item) || !Number.isSafeInteger(item.id) || Number(item.id) <= 0) return [];
@@ -63,6 +73,7 @@ export function normalizeCiDiagnosisSnapshot(value: unknown): CiDiagnosisSnapsho
     evidence: stale ? "stale" : runs.some((run) => run.failedLog.trim()) ? "failure-log"
       : checks.some((check) => check.state === "failed") ? "checks-only" : "none",
     checks, runs: stale ? [] : runs,
+    ...(checksIncomplete || value.checks.length !== checks.length ? { checksIncomplete: true } : {}),
     truncated: value.truncated === true || value.checks.length > MAX_CHECKS || value.runs.length > MAX_RUNS || runs.some((run) => run.logTruncated),
   };
   return Buffer.byteLength(JSON.stringify(snapshot), "utf8") <= MAX_RESPONSE_BYTES ? snapshot : undefined;
@@ -142,7 +153,7 @@ export async function loadGitHubCiDiagnosis(input: unknown, options: {
         evidence: "stale", checks: [], runs: [], truncated: false } };
     }
     const snapshot = normalizeCiDiagnosisSnapshot({ readOnly: true, target, headSha, stale: false,
-      checks, runs, truncated: rawChecks.length > MAX_CHECKS || rawRuns.filter((item) => item?.conclusion === "failure" && item?.headSha === headSha).length > MAX_RUNS });
+      checks, runs, checksIncomplete: rawChecks.length > MAX_CHECKS, truncated: rawChecks.length > MAX_CHECKS || rawRuns.filter((item) => item?.conclusion === "failure" && item?.headSha === headSha).length > MAX_RUNS });
     return snapshot ? { ok: true, snapshot } : { ok: false, code: "response-too-large" };
   } catch { return { ok: false, code: "malformed-response" }; }
 }

@@ -1,8 +1,9 @@
+import "../../../scripts/isolated-test-home.mjs";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
@@ -11,6 +12,11 @@ import { startServer } from "../dist/server.js";
 
 const ENV_KEYS = [
   "DEV_AGENT_MODEL_PROVIDER",
+  "DEV_AGENT_OPENAI_BASE_URL",
+  "DEV_AGENT_MODEL",
+  "DEV_AGENT_MODEL_PROFILE",
+  "DEV_AGENT_MODEL_ALIAS",
+  "DEV_AGENT_PROJECT_MEMORY_FILE",
   "OPENAI_API_KEY",
   "OPENAI_BASE_URL",
   "DEV_AGENT_MEMORY_FILE",
@@ -23,6 +29,7 @@ const ENV_KEYS = [
   "MCP_CANCEL_MARKER",
   "MCP_RESPONSE_DELAY_MS",
   "HOME",
+  "USERPROFILE",
 ];
 
 const mcpFixture = fileURLToPath(
@@ -40,7 +47,9 @@ function applyEnv(values) {
   for (const key of ENV_KEYS) {
     delete process.env[key];
   }
-  for (const [key, value] of Object.entries(values)) {
+  // Unsetting HOME can fall back to the account directory, including the user's configured MCP servers.
+  const home = values.HOME ?? dirname(values.DEV_AGENT_MEMORY_FILE);
+  for (const [key, value] of Object.entries({ HOME: home, USERPROFILE: home, ...values })) {
     process.env[key] = value as string;
   }
   return () => {
@@ -214,9 +223,11 @@ test("disconnecting the client cancels the running tool command", async () => {
   const dir = await mkdtemp(join(tmpdir(), "dev-agent-desktop-cancel-"));
   const startedMarker = join(dir, "started");
   const finishedMarker = join(dir, "finished");
-  const provider = await startStubProvider(() => [
-    shellToolCall(`touch ${startedMarker} && sleep 1 && touch ${finishedMarker}`),
-  ]);
+  const release = join(dir, "release");
+  // Keep the tool alive until the test releases it. A slow runner must not race a one-second command.
+  const provider = await startStubProvider((_, count) => count === 1
+    ? [shellToolCall('echo "$$" > started; i=0; while [ ! -f release ] && [ "$i" -lt 600 ]; do i=$((i+1)); sleep 0.05; done; touch finished')]
+    : [{ choices: [{ delta: { content: "done" } }] }]);
   const restoreEnv = applyEnv({
     DEV_AGENT_MODEL_PROVIDER: "openai",
     OPENAI_API_KEY: "test-key",
@@ -224,11 +235,11 @@ test("disconnecting the client cancels the running tool command", async () => {
     DEV_AGENT_MEMORY_FILE: join(dir, "session.json"),
   });
 
-  const session = new ChatSession({ workingDirectory: dir });
+  const session = new ChatSession({ workingDirectory: dir, mcpServers: [] });
   const server = await startServer({ session, host: "127.0.0.1", port: 0 });
+  const controller = new AbortController();
   try {
     const base = `http://127.0.0.1:${(server.address() as any).port}`;
-    const controller = new AbortController();
     const response = await fetch(`${base}/api/chat`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -242,14 +253,24 @@ test("disconnecting the client cancels the running tool command", async () => {
       "the tool command should start"
     );
 
+    const pid = Number(await readFile(startedMarker, "utf8"));
+    assert.ok(Number.isSafeInteger(pid) && pid > 1);
+    process.kill(pid, 0); // Check that the fixture child is alive before disconnecting.
     controller.abort();
     await assert.rejects(() => response.text());
 
-    // The command sleeps for a second before touching the second marker; if the
-    // disconnect had not cancelled it, the marker would appear.
-    await new Promise((resolve) => setTimeout(resolve, 1500));
+    assert.ok(await waitFor(() => {
+      try { process.kill(pid, 0); return false; }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ESRCH") return true;
+        throw error;
+      }
+    }, 5000), "the disconnected tool process must exit");
     assert.equal(await exists(finishedMarker), false, "the command should have been cancelled");
+    assert.equal(provider.requests.length, 1);
   } finally {
+    controller.abort();
+    await writeFile(release, "");
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await provider.close();
     restoreEnv();

@@ -39,7 +39,7 @@
     "build:package": "node build-package.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "start": "node dist/cli-entry.js",
-    "test": "tsc -p tsconfig.json && tsc -p tsconfig.test.json && node build-package.mjs && node --test --test-concurrency=1 tests-dist/*.test.js",
+    "test": "tsc -p tsconfig.json && tsc -p tsconfig.test.json && node build-package.mjs && node --test --test-concurrency=1 --import ../../scripts/isolated-test-home.mjs tests-dist/*.test.js",
     "clean": "rm -rf dist tests-dist"
   },
   "devDependencies": {

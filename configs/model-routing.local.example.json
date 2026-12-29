@@ -1,0 +1,22 @@
+{
+  "defaultProvider": "ollama",
+  "defaultModel": "qwen3:4b-instruct",
+  "profiles": {
+    "quick": { "provider": "ollama", "model": "qwen3:4b-instruct" },
+    "reason": { "provider": "ollama", "model": "qwen3:4b" }
+  },
+  "routing": {
+    "mode": "auto",
+    "useEvaluations": true,
+    "profiles": {
+      "fast": "quick",
+      "balanced": ["quick", "reason"],
+      "deep": ["reason", "quick"]
+    },
+    "budget": { "maxTokens": 50000, "maxDurationMs": 3600000 }
+  },
+  "pricing": {
+    "qwen3:4b-instruct": { "inputPerMillion": 0, "outputPerMillion": 0 },
+    "qwen3:4b": { "inputPerMillion": 0, "outputPerMillion": 0 }
+  }
+}

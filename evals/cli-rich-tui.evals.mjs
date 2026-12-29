@@ -1,3 +1,4 @@
+import "../scripts/isolated-test-home.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
@@ -200,6 +201,8 @@ async function startToolProvider(target) {
 
 function openAiEnv(provider, memoryFile, extra = {}) {
   return {
+    HOME: process.env.HOME,
+    USERPROFILE: process.env.USERPROFILE,
     DEV_AGENT_TUI: "ink",
     DEV_AGENT_MCP_SERVERS: "[]",
     DEV_AGENT_MODEL_PROVIDER: "openai",
@@ -277,6 +280,51 @@ async function evaluateInkQueue() {
         assert.equal(provider.requests.length, 2);
         assert.match(provider.requests[0], /first-prompt/);
         assert.match(provider.requests[1], /second-prompt/);
+      }
+    });
+  } finally {
+    await provider.close();
+  }
+}
+
+async function evaluateStartupInput() {
+  const provider = await startQueueProvider();
+  try {
+    await withTempDir(async directory => {
+      const result = await runExpect({
+        env: openAiEnv(provider.baseUrl, join(directory, "memory.json")),
+        timeoutMs: 18000,
+        script: `
+          log_user 1
+          set timeout 5
+          spawn {${process.execPath}} {${cliPath}}
+          expect {
+            -exact "\\033\\[?u" {}
+            timeout { exit 31 }
+            eof { exit 32 }
+          }
+          send "early-prompt\\r"
+          expect {
+            -exact "FIRST_RESPONSE" {}
+            timeout { exit 33 }
+            eof { exit 34 }
+          }
+          send "early-prompt\\r"
+          expect {
+            -exact "SECOND_RESPONSE" {}
+            timeout { exit 35 }
+            eof { exit 36 }
+          }
+          send "exit\\r"
+          expect eof
+        `,
+      });
+      assertExpectPassed(result, "Ink startup input");
+      if (!result.skipped) {
+        assert.equal(provider.requests.length, 2);
+        const users = provider.requests.map(body => JSON.parse(body).messages.filter(msg => msg.role === "user"));
+        assert.deepEqual(users.map(turn => turn.at(-1)?.content), ["early-prompt", "early-prompt"]);
+        assert.deepEqual(users.map(turn => turn.length), [1, 2]);
       }
     });
   } finally {
@@ -408,6 +456,9 @@ async function evaluateApprovalAndToolLoop() {
       assertExpectPassed(result, "Ink approval");
       if (!result.skipped) {
         assert.equal(provider.requests.length, 2);
+        const messages = JSON.parse(provider.requests[1]).messages;
+        assert.deepEqual(messages.filter(item => item.role === "user").map(item => item.content), ["run tool"]);
+        assert.match(messages.find(item => item.role === "tool")?.content ?? "", /denied by policy/i);
       }
     } finally {
       await provider.close();
@@ -524,6 +575,7 @@ async function evaluateSkills() {
 }
 
 const cases = [
+  ["Ink startup input", evaluateStartupInput],
   ["Ink queue and streaming", evaluateInkQueue],
   ["Ink viewport navigation", evaluateInkViewportNavigation],
   ["Ink viewport resize", evaluateInkResizeViewport],

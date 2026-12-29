@@ -149,3 +149,27 @@ test("task workspace UI links the selected task to delivery export, with bilingu
   assert.match(client, /\/delivery-report/);
   assert.match(client, /encodeURIComponent\(workspace\.sessionId\)/);
 });
+
+test("PR drafts show test totals and keep filenames readable without embedding active markup or reasons", async () => {
+  const { buildDeliveryReport, renderDeliveryReportMarkdown, renderPullRequestDraft } = await import(modulePath);
+  const report = buildDeliveryReport("task-a", workspace, {
+    ...diff, files: [
+      { path: "src/file_with_notes.ts", status: " M", groups: ["unstaged"] },
+      { path: "src/\`@someone<mark>.ts", status: "??", groups: ["untracked"] },
+    ],
+  }, {
+    ...validation,
+    baseline: {
+      status: "compared",
+      tests: { added: 1, fixed: 3, existing: 1, unknown: 0 },
+      testTotals: { before: { passed: 840, failed: 4 }, after: { passed: 844, failed: 2 } },
+    },
+  });
+  const draft = renderPullRequestDraft(report, "https://github.com/acme/demo/issues/42");
+  for (const text of [draft, renderDeliveryReportMarkdown(report)]) {
+    assert.match(text, /840 → 844 passed, 4 → 2 failed/);
+    assert.match(text, /1 new, 3 fixed, 1 pre-existing/);
+  }
+  assert.match(draft, /src\/file_with_notes\.ts/);
+  assert.doesNotMatch(draft, /exit 1|@someone|<mark>/);
+});

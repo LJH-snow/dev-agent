@@ -1,3 +1,4 @@
+import "../../../scripts/isolated-test-home.mjs";
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -8,6 +9,7 @@ import { promisify } from "node:util";
 import { execFile } from "node:child_process";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { TeamBoardStore } from "@dev-agent/agent-core";
 
 const execFileAsync = promisify(execFile);
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -157,6 +159,7 @@ function launchCli(
       // pnpm injects its caller directory into INIT_CWD; tests target isolated
       // temporary projects, so keep CLI project discovery deterministic.
       INIT_CWD: cwd,
+      HOME: join(cwd, ".git", "test-home"),
       DEV_AGENT_TUI: "ink",
       DEV_AGENT_MCP_SERVERS: mcpServers,
       DEV_AGENT_MODEL_PROVIDER: "openai",
@@ -222,7 +225,7 @@ async function runInteractive(
     stderr += chunk;
   });
 
-  await waitFor(() => stdout.includes("Type 'exit' or 'quit' to stop."));
+  await waitFor(() => stdout.includes("Type 'exit' or 'quit' to stop.") && stdout.includes("\n> "));
   for (const command of commands) {
     const outputOffset = stdout.length;
     child.stdin?.write(`${command.input}\n`);
@@ -473,7 +476,7 @@ test("SIGINT while awaiting task scope creates no worker or task worktree", asyn
   child.stderr?.on("data", (chunk) => { stderr += chunk; });
 
   try {
-    await waitFor(() => stdout.includes("Type 'exit' or 'quit' to stop."));
+    await waitFor(() => stdout.includes("Type 'exit' or 'quit' to stop.") && stdout.includes("\n> "));
     child.stdin?.write(":team implement the feature\n");
     await waitFor(() => stdout.includes("TEAM TASK TOOL SCOPE REVIEW 1/1"));
     child.kill("SIGINT");
@@ -579,7 +582,7 @@ test(":team apply dispatches only an explicit merge after a stored review", asyn
     child.stdout?.on("data", (chunk) => {
       stdout += chunk;
     });
-    await waitFor(() => stdout.includes("Type 'exit' or 'quit' to stop."));
+    await waitFor(() => stdout.includes("Type 'exit' or 'quit' to stop.") && stdout.includes("\n> "));
 
     child.stdin?.write(":team apply\n");
     await waitFor(() => stdout.includes("No mergeable team review is waiting."));
@@ -593,10 +596,23 @@ test(":team apply dispatches only an explicit merge after a stored review", asyn
     await waitFor(() => stdout.includes("TEAM EXECUTION · REVIEW"));
     assert.equal(stdout.includes("Team merge merged"), false);
 
+    const board = new TeamBoardStore({
+      projectRoot: workspace, directory: join(workspace, ".git", "test-home", ".dev-agent", "team-board"),
+    });
+    const [review] = await board.list();
+    assert.equal(review.source, "cli");
+    assert.equal(review.tasks[0].tokens, 15);
+    assert.equal(review.tasks[0].validation, "passed");
+    assert.equal(review.merge, undefined);
+
     child.stdin?.write(":team apply\n");
     await waitFor(() => stdout.includes("Merge the reviewed team changes"));
     child.stdin?.write("y\n");
     await waitFor(() => stdout.includes("Team merge merged"));
+    const [after] = await board.list();
+    assert.equal(after.runId, review.runId);
+    assert.equal(after.merge, "merged");
+    assert.equal(after.mergeable, false);
     child.stdin?.write("exit\n");
     assert.equal(await waitForExit(child), 0);
   } finally {

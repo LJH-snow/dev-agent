@@ -226,3 +226,22 @@ test("verify repair discards late responses and maps failures to bounded statuse
   assert.equal(await failing.verify(), false);
   assert.equal(documentRef.getElementById("github-delivery-loop-status")!.textContent, "githubDeliveryLoop.verifyError");
 });
+
+test("ordinary conversations skip workspace-only repair lookups, including after a session switch", async () => {
+  const { createGitHubDeliveryLoopUI } = await import(uiModulePath);
+  const { isTaskSessionId } = await import("../public/task-workspace-ui.js");
+  const requests: string[] = [];
+  let sessionId = "desktop-default";
+  const ui = createGitHubDeliveryLoopUI({
+    documentRef: new Document(), getSessionId: () => sessionId, canCheckLineage: isTaskSessionId,
+    fetcher: async (path: string) => { requests.push(path); return response({}); },
+  });
+  await ui.refreshLineage();
+  sessionId = "conversation-1";
+  ui.sessionChanged();
+  assert.deepEqual(requests, []);
+  sessionId = "task-1";
+  ui.sessionChanged();
+  assert.deepEqual(requests, ["/api/github/repair-lineage?sessionId=task-1"]);
+  assert.equal(isTaskSessionId("task-private/other"), false);
+});

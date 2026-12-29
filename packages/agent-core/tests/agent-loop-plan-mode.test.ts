@@ -434,3 +434,20 @@ test("applying a prepared plan changes files without starting another model turn
   assert.equal(entries.at(-1)?.role, "tool");
   assert.match(entries.at(-1)?.content ?? "", /changeSetId/);
 });
+
+test("untrusted run references reach only this turn as user content, outside stored memory", async () => {
+  const calls: Array<readonly { role: string; content: string }[]> = [];
+  const loop = new AgentLoop({
+    model: { id: "openai", model: "test-model", async chat(messages) {
+      calls.push(messages);
+      return { content: "ok", toolCalls: [] };
+    } },
+  });
+  const ctx = context("issue-reference");
+  await loop.run(ctx, "Plan #7", { mode: "plan", userReference: "issue-only-evidence" });
+  assert.ok(calls[0]?.some(m => m.role === "user" && m.content.includes("issue-only-evidence")));
+  assert.ok(!calls[0]?.some(m => m.role === "system" && m.content.includes("issue-only-evidence")));
+  assert.ok(!JSON.stringify(await ctx.memory.entries()).includes("issue-only-evidence"));
+  await loop.run(ctx, "next turn");
+  assert.ok(!JSON.stringify(calls[1]).includes("issue-only-evidence"));
+});

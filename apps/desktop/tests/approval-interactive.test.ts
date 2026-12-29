@@ -1,3 +1,4 @@
+import "../../../scripts/isolated-test-home.mjs";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { chmod, mkdtemp, rm, stat, writeFile } from "node:fs/promises";

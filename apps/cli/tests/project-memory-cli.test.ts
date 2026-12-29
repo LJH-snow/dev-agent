@@ -1,3 +1,4 @@
+import "../../../scripts/isolated-test-home.mjs";
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
@@ -65,8 +66,13 @@ test("interactive CLI persists confirmed project memory and searches it", async 
 
   try {
     await waitFor(() => stdout.includes("Type 'exit' or 'quit' to stop."));
+    child.stdin.write(':memory add --context "Do not save by mistake"\n');
+    await waitFor(() => stdout.includes("Save project memory"));
+    child.stdin.write("yarn test\n");
+    await waitFor(() => stdout.includes("Project memory not saved.") || stdout.includes("Saved project memory"));
+    assert.match(stdout, /Project memory not saved/);
     child.stdin.write(':memory add --source docs --confidence high "Run focused tests"\n');
-    await waitFor(() => stdout.includes("Save project memory"), 10_000).catch(() => { throw new Error(`save prompt missing; output=${stdout}; error=${stderr}`); });
+    await waitFor(() => stdout.split("Save project memory").length >= 3, 10_000).catch(() => { throw new Error(`save prompt missing; output=${stdout}; error=${stderr}`); });
     child.stdin.write("y\n");
     await waitFor(() => stdout.includes("Saved project memory memory-"));
     child.stdin.write(":memory search focused\n");
@@ -94,5 +100,27 @@ test("interactive CLI persists confirmed project memory and searches it", async 
     if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
     await closeServer(provider.server);
     await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("EOF after an asynchronous memory lookup exits instead of polling a closed readline session", async t => {
+  const home = await mkdtemp(join(tmpdir(), "dev-agent-memory-eof-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const child = spawn(process.execPath, [cliPath, "--no-stream"], {
+    cwd: home, env: { PATH: process.env.PATH, HOME: home, DEV_AGENT_MCP_SERVERS: "[]" },
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  let stdout = "";
+  child.stdout.on("data", data => { stdout += data.toString(); });
+  const exited = new Promise<number | null>(resolve => child.once("exit", resolve));
+  try {
+    await waitFor(() => stdout.endsWith("> "));
+    child.stdin.end(":memory recall cache\n");
+    await waitFor(() => child.exitCode !== null, 3500);
+    assert.equal(await exited, 0);
+    assert.match(stdout, /No project memory found/);
+  } finally {
+    if (child.exitCode === null) child.kill("SIGKILL");
+    await exited;
   }
 });

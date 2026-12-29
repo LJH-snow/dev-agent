@@ -26,6 +26,8 @@ export interface ToolSchema {
 
 export interface ChatCompletion {
   readonly content: string;
+  /** The reported completion used all output tokens left by a stricter local session budget. */
+  readonly budgetOutputLimitReached?: boolean;
   /** Provider reasoning/thinking accumulated for non-stream consumers. */
   readonly reasoning?: string;
   readonly toolCalls?: readonly ToolCall[];
@@ -87,6 +89,8 @@ export interface ProviderConfig {
 export interface ModelProvider {
   readonly id: ModelProviderId;
   readonly model: string;
+  /** Select once from the user's original input. Nested runs retain the caller's active choice. */
+  withTurn?<T>(prompt: string, work: () => Promise<T>): Promise<T>;
   chat(messages: readonly ChatMessage[], options?: ChatOptions): Promise<ChatCompletion>;
   streamChat?(
     messages: readonly ChatMessage[],

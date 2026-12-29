@@ -126,3 +126,34 @@ test("Desktop validation UI exposes the Autofix review action", async () => {
   assert.match(html, /validation\.autofix/u);
   assert.match(html, /\/api\/autofix/u);
 });
+
+test("Autofix prioritizes newly failing checks only for the matching post-change validation", () => {
+  const target = selectLatestDesktopAutoFixTarget([validation("failed", "change", "2026-10-01T00:00:00Z")])!;
+  const snapshot = {
+    validationId: target.validationId, mode: "all", state: "failed", baseline: { status: "compared", checks: { added: 1, existing: 2, fixed: 0, unknown: 0 } },
+    checks: [
+      { id: "historic-check", state: "failed", baseline: "existing" },
+      { id: "docs", state: "failed", baseline: "added" },
+      { id: "suite", state: "failed", baseline: "existing", newTestFailures: 1 },
+    ],
+  } as any;
+  const prompt = buildDesktopAutoFixPrompt(target, snapshot);
+  assert.match(prompt, /Prioritize.*docs.*suite/);
+  assert.doesNotMatch(prompt, /historic-check/);
+  assert.doesNotMatch(buildDesktopAutoFixPrompt(target, { ...snapshot, validationId: "older" }), /Prioritize/);
+});
+
+test("Autofix accepts planner package check IDs without broadening the prompt to arbitrary paths", () => {
+  const target = selectLatestDesktopAutoFixTarget([validation("failed", "change", "2026-10-01T00:00:00Z")])!;
+  const ids = ["package:@dev-agent/agent-core:test", "package:@dev-agent/desktop:typecheck",
+    "package:@dev-agent/../../private:test", "package:@other/cli:test", "package:@dev-agent/cli:shell",
+    "package:@agent_cli/cli:test", "package:@agent_cli/other:test"];
+  const prompt = buildDesktopAutoFixPrompt(target, {
+    validationId: target.validationId, mode: "all", state: "failed", baseline: { checks: {} },
+    checks: ids.map(id => ({ id, state: "failed", baseline: "added" })),
+  } as any);
+  assert.ok(prompt.includes("package:@dev-agent/agent-core:test"));
+  assert.ok(prompt.includes("package:@dev-agent/desktop:typecheck"));
+  assert.ok(prompt.includes("package:@agent_cli/cli:test"));
+  assert.doesNotMatch(prompt, /\.\.\/private|@other\/cli|cli:shell|@agent_cli\/other/);
+});

@@ -10,6 +10,11 @@ const REVIEW_COMMENT_GROUPS = new Set(["committed", "staged", "unstaged", "untra
 const DIFF_FILE_LIMIT = 500;
 const DIFF_SEARCH_LIMIT = 256;
 
+/** Only managed worktrees can have a baseline or CI repair lineage. The server still verifies membership. */
+export function isTaskSessionId(id) {
+  return typeof id === "string" && /^task-[a-z0-9-]{1,80}$/.test(id);
+}
+
 function normalizedDiffText(value) {
   return String(value ?? "").slice(0, 192 * 1024);
 }
@@ -321,6 +326,7 @@ export function createTaskWorkspaceUI({
   const stateNode = documentRef.getElementById("task-workspace-state");
   const changesNode = documentRef.getElementById("task-workspace-changes");
   const compareButton = documentRef.getElementById("task-workspace-compare");
+  const draftButton = documentRef.getElementById("task-workspace-draft");
   const deliveryButton = documentRef.getElementById("task-workspace-delivery");
   const mergeButton = documentRef.getElementById("task-workspace-merge");
   const cleanupButton = documentRef.getElementById("task-workspace-cleanup");
@@ -434,7 +440,9 @@ export function createTaskWorkspaceUI({
 
       const heading = documentRef.createElement("span");
       heading.className = "task-workspace-card-heading";
-      heading.textContent = workspace.sessionId;
+      heading.textContent = workspace.issueUrl
+        ? "Issue #" + workspace.issueUrl.split("/").at(-1) + " · " + workspace.sessionId
+        : workspace.sessionId;
       const meta = documentRef.createElement("span");
       meta.className = "task-workspace-card-meta";
       meta.textContent = `${workspace.branch} · ${stateLabel(workspace.state)}`;
@@ -705,6 +713,10 @@ export function createTaskWorkspaceUI({
     const workspace = selectedWorkspace();
     detailsNode.hidden = !workspace;
     compareButton.disabled = !workspace || ["cleaned", "missing"].includes(workspace.state) || operationInProgress;
+    if (draftButton) {
+      draftButton.hidden = !workspace?.issueUrl;
+      draftButton.disabled = compareButton.disabled;
+    }
     if (deliveryButton) deliveryButton.disabled = !workspace || operationInProgress;
     mergeButton.disabled = taskWorkspaceMergeDisabled(workspace, operationInProgress);
     cleanupButton.disabled = taskWorkspaceCleanupDisabled(workspace, operationInProgress);
@@ -1045,6 +1057,11 @@ export function createTaskWorkspaceUI({
 
   newTaskButton.addEventListener("click", createTask);
   refreshButton.addEventListener("click", refresh);
+  draftButton?.addEventListener("click", () => {
+    const workspace = selectedWorkspace();
+    if (!workspace?.issueUrl || draftButton.disabled) return;
+    globalThis.location.href = `/api/sessions/${encodeURIComponent(workspace.sessionId)}/pr-draft`;
+  });
   deliveryButton?.addEventListener("click", () => {
     const workspace = selectedWorkspace();
     if (!workspace) return;

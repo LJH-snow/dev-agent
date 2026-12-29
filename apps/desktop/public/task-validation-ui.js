@@ -34,8 +34,29 @@ function safeText(value, maxBytes = 768) {
     .trim(), maxBytes);
 }
 
+export function formatBaseline(snapshot, t) {
+  const comparison = snapshot?.baseline;
+  if (!comparison) {
+    return snapshot?.mode === "baseline" ? t(snapshot.state === "running" ? "baseline.running" : "baseline.incomplete") : "";
+  }
+  const lines = [];
+  if (comparison.status === "captured") lines.push(t("baseline.captured"));
+  if (comparison.status === "inconclusive") lines.push(t("baseline." + (comparison.reason || "incomplete")));
+  for (const key of ["checks", "tests"]) {
+    const counts = comparison[key];
+    if (counts) lines.push(t("baseline." + key, counts));
+  }
+  if (comparison.testTotals) {
+    const { before, after } = comparison.testTotals;
+    lines.push(t("baseline.totals", {
+      beforePass: before.passed, afterPass: after.passed, beforeFail: before.failed, afterFail: after.failed,
+    }));
+  }
+  return lines.join("\n");
+}
+
 export function formatTaskValidationFeedback(snapshot) {
-  if (!snapshot || (snapshot.state !== "failed" && snapshot.state !== "blocked")) return "";
+  if (!snapshot || snapshot.mode === "baseline" || (snapshot.state !== "failed" && snapshot.state !== "blocked")) return "";
   const summary = safeText(snapshot.summary, 512) || "Task validation did not pass.";
   const details = safeText(snapshot.failureSummary, TASK_VALIDATION_FEEDBACK_BYTES);
   const block = [
@@ -58,11 +79,13 @@ export function createTaskValidationUI({
   getSessionId,
   insertFeedback = () => {},
   onStateChanged = () => {},
+  onSnapshot = () => {},
 }) {
   const panel = documentRef.getElementById("task-validation-panel");
   const statusNode = documentRef.getElementById("task-validation-status");
   const policyNode = documentRef.getElementById("task-validation-policy");
   const summaryNode = documentRef.getElementById("task-validation-summary");
+  const baselineNode = documentRef.getElementById("task-validation-baseline");
   const checksNode = documentRef.getElementById("task-validation-checks");
   const runButton = documentRef.getElementById("task-validation-run");
   const rerunFailedButton = documentRef.getElementById("task-validation-rerun-failed");
@@ -140,6 +163,11 @@ export function createTaskValidationUI({
       label.textContent = safeText(check?.label, 256) || translate("taskValidation.check.unknown");
       const state = documentRef.createElement("span");
       state.textContent = translate(checkStateKeys[check?.state] ?? checkStateKeys.pending);
+      if (check.baseline && check.baseline !== "passed") {
+        state.textContent += " · " + (check.newTestFailures
+          ? translate("baseline.cases", { count: check.newTestFailures })
+          : translate("baseline." + check.baseline));
+      }
       heading.append(label, state);
       item.appendChild(heading);
       const meta = documentRef.createElement("div");
@@ -160,13 +188,19 @@ export function createTaskValidationUI({
 
   function render() {
     notifyStateChangedIfNeeded();
+    const delta = formatBaseline(snapshot, translate);
+    if (baselineNode) {
+      baselineNode.textContent = delta;
+      baselineNode.hidden = !delta;
+    }
+    onSnapshot(snapshot, delta);
     if (!panel) return;
     panel.hidden = !available;
     const state = snapshot?.state ?? "idle";
     const hasFailedChecks = Array.isArray(snapshot?.checks)
       && snapshot.checks.some((check) => check?.state === "failed" || check?.state === "blocked");
     panel.dataset.state = state;
-    panel.dataset.mode = snapshot?.mode === "failed" ? "failed" : "all";
+    panel.dataset.mode = snapshot?.mode ?? "all";
     if (policyNode) {
       policyNode.textContent = translate(`taskValidation.policy.${snapshot?.policy ?? "unknown"}`);
     }
@@ -177,12 +211,12 @@ export function createTaskValidationUI({
     }
     if (runButton) runButton.disabled = !available || operationInProgress || state === "running";
     if (rerunFailedButton) {
-      rerunFailedButton.disabled = !available || operationInProgress || state === "running" || !hasFailedChecks;
+      rerunFailedButton.disabled = !available || operationInProgress || state === "running" || !hasFailedChecks || snapshot?.mode === "baseline";
     }
     if (cancelButton) cancelButton.disabled = !available || operationInProgress || state !== "running";
     if (refreshButton) refreshButton.disabled = operationInProgress;
     if (feedbackButton) {
-      feedbackButton.disabled = !snapshot || !["failed", "blocked"].includes(state) || !snapshot.failureSummary;
+      feedbackButton.disabled = !snapshot || snapshot.mode === "baseline" || !["failed", "blocked"].includes(state) || !snapshot.failureSummary;
     }
     renderChecks();
   }
@@ -207,6 +241,7 @@ export function createTaskValidationUI({
   async function refresh() {
     const sessionId = getSessionId();
     const token = sessionToken;
+    if (pollInFlight || operationInProgress) return;
     const requestId = ++requestSequence;
     if (!sessionId) {
       available = false;
@@ -215,7 +250,6 @@ export function createTaskValidationUI({
       render();
       return;
     }
-    if (pollInFlight) return;
     pollInFlight = true;
     try {
       const response = await fetcher(`/api/task-validation?sessionId=${encodeURIComponent(sessionId)}`, { cache: "no-store" });
@@ -246,13 +280,15 @@ export function createTaskValidationUI({
         render();
       }
     } finally {
-      pollInFlight = false;
+      if (token === sessionToken) pollInFlight = false;
     }
   }
 
-  async function start(mode = "all") {
+  async function start(mode = "all", changeSetId) {
     const sessionId = getSessionId();
     if (!sessionId || !available || snapshot?.state === "running" || operationInProgress) return;
+    const token = sessionToken;
+    requestSequence++;
     operationInProgress = true;
     clearPoll();
     setStatus("taskValidation.status.starting");
@@ -261,10 +297,16 @@ export function createTaskValidationUI({
       const response = await fetcher("/api/task-validation", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ sessionId, ...(mode === "failed" ? { mode: "failed" } : {}) }),
+        body: JSON.stringify({ sessionId, ...(mode === "baseline" ? { mode, changeSetId } : mode === "failed" ? { mode: "failed" } : {}) }),
       });
       const payload = await responsePayload(response);
+      if (token !== sessionToken || sessionId !== getSessionId()) return;
       if (!response.ok) {
+        if (mode === "baseline") {
+          const key = payload?.code === "task-baseline-dirty" ? "baseline.dirty" : "baseline.unavailable";
+          setStatus(key);
+          return translate(key);
+        }
         setStatus("taskValidation.error.generic");
         if (payload?.code === "task-validation-files-truncated") setStatus("taskValidation.error.truncated");
         if (payload?.code === "task-validation-no-failed-checks") setStatus("taskValidation.error.noFailedChecks");
@@ -273,10 +315,12 @@ export function createTaskValidationUI({
       snapshot = payload;
       setStatus("taskValidation.status.running");
       render();
-      schedulePoll(sessionToken);
+      schedulePoll(token);
     } catch {
-      setStatus("taskValidation.error.generic");
+      if (token === sessionToken) setStatus("taskValidation.error.generic");
+      return translate("taskValidation.error.generic");
     } finally {
+      if (token !== sessionToken) return;
       operationInProgress = false;
       render();
     }
@@ -285,17 +329,21 @@ export function createTaskValidationUI({
   async function cancel() {
     const sessionId = getSessionId();
     if (!sessionId || snapshot?.state !== "running" || operationInProgress) return;
+    const token = sessionToken;
+    requestSequence++;
     operationInProgress = true;
     setStatus("taskValidation.status.cancelling");
     render();
     try {
       const response = await fetcher(`/api/task-validation/${encodeURIComponent(sessionId)}`, { method: "DELETE" });
       const payload = await responsePayload(response);
+      if (token !== sessionToken) return;
       if (response.ok) snapshot = payload;
       else setStatus("taskValidation.error.generic");
     } catch {
-      setStatus("taskValidation.error.generic");
+      if (token === sessionToken) setStatus("taskValidation.error.generic");
     } finally {
+      if (token !== sessionToken) return;
       operationInProgress = false;
       render();
       schedulePoll(sessionToken);
@@ -321,11 +369,12 @@ export function createTaskValidationUI({
     clearPoll();
     snapshot = undefined;
     available = false;
+    pollInFlight = false;
     operationInProgress = false;
     lastStateSignature = "unavailable:";
     render();
     void refresh();
   }
 
-  return { refresh, sessionChanged, render };
+  return { refresh, sessionChanged, render, capture: changeSetId => start("baseline", changeSetId) };
 }

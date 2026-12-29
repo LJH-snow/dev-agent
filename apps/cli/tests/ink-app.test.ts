@@ -761,7 +761,9 @@ test("Ink composer keeps a visible cursor before an empty prompt", () => {
   assert.match(output, /› █Type your message/);
 });
 
-test("Ink puts an animated thinking marker beside the thinking status", () => {
+test("Ink puts an animated thinking marker beside the thinking status", (t) => {
+  // Inspect the first frame even when rendering takes longer than a clock tick.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 0, 1) });
   const store = new InkRuntimeStore();
   store.apply({
     version: 1,
@@ -2487,9 +2489,10 @@ test("Ink keeps a submitted prompt in one bounded live frame", async () => {
       { prompt: "first prompt", model: "qwen3:4b-instruct" },
       { runId: "run-live-frame" },
     ));
-    await new Promise((resolve) => setTimeout(resolve, 80));
-
-    const liveFrame = [...writes].reverse().find((write) => write.includes("Working ·")) ?? "";
+    // The status can paint before the transcript measures its new rows.
+    const liveFrame = await waitForFrame(
+      writes, frame => frame.includes("Working ·") && frame.includes("first prompt"),
+    );
     assert.equal(
       (liveFrame.match(/› first prompt/g) ?? []).length,
       1,

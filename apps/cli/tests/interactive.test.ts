@@ -1,3 +1,4 @@
+import "../../../scripts/isolated-test-home.mjs";
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
@@ -140,7 +141,7 @@ function launch({ provider, memoryFile, model, openAiBaseUrl, cwd, devAgentHome,
       ...process.env,
       DEV_AGENT_MCP_SERVERS: TEST_MCP_SERVERS,
       ...(cwd === undefined ? {} : { DEV_AGENT_WORKING_DIRECTORY: cwd }),
-      ...(devAgentHome === undefined ? {} : { DEV_AGENT_HOME: devAgentHome }),
+      ...(devAgentHome === undefined ? {} : { DEV_AGENT_HOME: devAgentHome, HOME: devAgentHome, USERPROFILE: devAgentHome }),
       DEV_AGENT_MODEL_PROVIDER: provider,
       ...(openAiBaseUrl
         ? { OPENAI_API_KEY: "test-key", OPENAI_BASE_URL: openAiBaseUrl }
@@ -808,6 +809,7 @@ test("interactive CLI executes a team review and asks before merging", async () 
         openAiBaseUrl: provider.baseUrl,
         memoryFile: join(dir, "session.json"),
         cwd: dir,
+        devAgentHome: join(dir, ".git", "test-home"),
       });
       let stdout = "";
       let stderr = "";

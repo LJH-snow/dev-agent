@@ -175,6 +175,12 @@ export function deriveValidationPlan(
   for (const file of changedFiles) {
     const packageScope = packageScopeFor(file.path);
     if (packageScope) {
+      // A pnpm filter is a selector even when passed as one argv element.
+      // Only exact workspace names may participate in validation.
+      if (!/^@[a-z0-9_-]+\/[a-z0-9_][a-z0-9._-]{0,80}$/iu.test(packageScope.name)
+        || packageScope.name.includes("...")) {
+        return planWithoutChecks(validationId, review.changeSetId, "blocked", "invalid workspace package selector");
+      }
       const previous = packages.get(packageScope.name);
       packages.set(packageScope.name, {
         name: packageScope.name,
@@ -326,7 +332,9 @@ function packageScopeFor(path: string): PackageScope | undefined {
     return undefined;
   }
   const directory = match[1]!;
-  const packageName = `@dev-agent/${directory}`;
+  // The published CLI uses a separate scope. Never take a selector from a
+  // reviewed or modified manifest.
+  const packageName = path.startsWith("apps/cli/") ? "@agent_cli/cli" : `@dev-agent/${directory}`;
   const rest = path.slice(match[0].length);
   const isTest = TEST_FILE.test(rest);
   const isSource = TYPESCRIPT_FILE.test(rest) || /^(?:package\.json|tsconfig(?:\.[^/]+)?\.json)$/.test(rest);

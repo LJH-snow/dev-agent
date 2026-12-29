@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import test from "node:test";
 
 import { createDesktopServer } from "../dist/server.js";
+import { DesktopTaskWorkspaceManager } from "../dist/task-workspaces.js";
 
 function start(server: any): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -89,6 +90,30 @@ async function createWorkspace(base: string) {
   });
   return { response, payload: await response.json() as any };
 }
+
+test("a task retains a canonical issue link across restarts and rejects unsafe references", async (t) => {
+  const repo = await createRepository();
+  t.after(() => rm(repo.container, { recursive: true, force: true }));
+  const open = () => new DesktopTaskWorkspaceManager({
+    workspaceRoot: repo.root, worktreeDirectory: repo.worktreeDirectory, stateFile: repo.workspaceStateFile,
+  });
+  const manager = open();
+  const issueUrl = "https://github.com/acme/demo/issues/12";
+  const task = await manager.create(undefined, issueUrl);
+  assert.equal(task.issueUrl, issueUrl);
+  assert.equal((await open().list()).workspaces[0].issueUrl, issueUrl);
+  for (const value of ["https://evil.example/acme/demo/issues/12", issueUrl + "?token=secret", "acme/demo#12",
+    "https://github.com/acme/demo/issues/0", "https://github.com/acme/demo/pull/12"]) {
+    await assert.rejects(manager.create(undefined, value), { code: "invalid-issue-url" });
+  }
+  const state = JSON.parse(await readFile(repo.workspaceStateFile, "utf8"));
+  state.workspaces[0].issueUrl = "https://evil.example/acme/demo/issues/12";
+  await writeFile(repo.workspaceStateFile, JSON.stringify(state));
+  const restored = open();
+  assert.equal((await restored.list()).workspaces[0].issueUrl, undefined);
+  await restored.create();
+  assert.doesNotMatch(await readFile(repo.workspaceStateFile, "utf8"), /evil\.example/);
+});
 
 test("Desktop creates an isolated task worktree and assigns its session to that directory", async () => {
   const repo = await createRepository();

@@ -244,3 +244,27 @@ test("unknown policy and invalid timeout values are rejected before planning", (
     /timeout.*positive|invalid timeout/i
   );
 });
+
+test("CLI changes select the published workspace package for both checks", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const manifest = JSON.parse(await readFile(new URL("../../../apps/cli/package.json", import.meta.url), "utf8"));
+  const plan = deriveValidationPlan(review("cli", [
+    { path: "apps/cli/src/index.ts", before: "1", after: "2" },
+    { path: "apps/cli/tests/cli.test.ts", before: "1", after: "2" },
+  ]), context);
+  assert.deepEqual(plan.checks.map(check => check.command.args), [
+    ["--filter", manifest.name, "typecheck"],
+    ["--filter", manifest.name, "test"],
+  ]);
+  assert.deepEqual(plan.checks.map(check => check.id), [
+    "package:@agent_cli/cli:typecheck", "package:@agent_cli/cli:test",
+  ]);
+});
+
+test("a package directory cannot expand a validation filter to other workspace packages", () => {
+  for (const path of ["packages/*/src/file.ts", "apps/cli.../index.ts", "packages/[ab]/tests/a.ts"]) {
+    const plan = deriveValidationPlan(review("pattern", [{ path, before: "1", after: "2" }]), context);
+    assert.equal(plan.status, "blocked", path);
+    assert.deepEqual(plan.checks, []);
+  }
+});

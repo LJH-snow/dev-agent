@@ -124,3 +124,60 @@ test("search and list are read-only and format without absolute paths", async ()
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test("memory suggestions require an exact confirmation; local notes are absent from recall until separately enabled", async t => {
+  const projectRoot = await mkdtemp(join(tmpdir(), "project-memory-cli-suggestions-"));
+  t.after(() => rm(projectRoot, { recursive: true, force: true }));
+  const store = new ProjectMemoryStore({
+    projectRoot, filePath: join(projectRoot, "memory.json"), contextFilePath: join(projectRoot, "grants.json"),
+  });
+  const prompts: string[] = [];
+  let allow = false;
+  const run = (line: string) => executeProjectMemoryCommand(line, { store, confirm: async prompt => {
+    prompts.push(prompt); return allow;
+  } });
+  const suggestions = await run(':memory suggest "决策：我们决定用 SQLite 支持离线缓存。"');
+  assert.equal(suggestions.ok, true);
+  assert.equal(prompts.length, 0);
+  const id = suggestions.message.match(/suggestion-[a-z0-9]+/u)?.[0];
+  assert.ok(id);
+  assert.equal((await run(":memory accept " + id)).ok, false);
+  assert.match(prompts[0], /SQLite/);
+  assert.deepEqual(await store.list(), []);
+  allow = true;
+  assert.equal((await run("/memory accept " + id)).ok, true);
+  assert.doesNotMatch((await run(":memory recall SQLite")).message, /离线缓存/);
+  const record = (await store.list())[0]!;
+  assert.equal((await run(":memory context " + record.id + " on")).ok, true);
+  assert.match((await run(":memory recall SQLite")).message, /离线缓存/);
+  allow = false;
+  assert.equal((await run(":memory context " + record.id + " off")).ok, false);
+  assert.ok((await store.recall("SQLite")).length);
+  allow = true;
+  assert.equal((await run("/memory context " + record.id + " off")).ok, true);
+  assert.equal((await store.recall("SQLite")).length, 0);
+  assert.equal((await run(":memory accept " + id)).ok, false);
+  assert.equal((await run(":memory add --context cache policy")).ok, true);
+  assert.match(prompts.at(-1)!, /model context/i);
+  assert.equal((await store.recall("cache")).length, 1);
+  assert.equal((await run(":memory add --context api_key=secret-abcdef")).ok, false);
+  assert.equal((await run(":memory accept ../fake")).ok, false);
+});
+
+test("CLI forget does not delete a note edited during the confirmation prompt", async t => {
+  const projectRoot = await mkdtemp(join(tmpdir(), "project-memory-cli-review-"));
+  t.after(() => rm(projectRoot, { recursive: true, force: true }));
+  const filePath = join(projectRoot, "memory.json");
+  const store = new ProjectMemoryStore({ projectRoot, filePath });
+  const record = await store.add({ content: "Cache architecture" });
+  const result = await executeProjectMemoryCommand(":memory forget " + record.id, {
+    store,
+    confirm: async () => {
+      const { writeFile } = await import("node:fs/promises");
+      await writeFile(filePath, JSON.stringify({ version: 1, records: [{ ...record, content: "Changed by another process" }] }));
+      return true;
+    },
+  });
+  assert.equal(result.ok, false);
+  assert.equal((await store.list())[0].content, "Changed by another process");
+});

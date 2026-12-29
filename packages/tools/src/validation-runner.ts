@@ -1,4 +1,5 @@
 import type { Executor, ExecutorResult } from "@dev-agent/executor";
+import { stripVTControlCharacters } from "node:util";
 import type {
   ValidationCheck,
   ValidationCheckResult,
@@ -10,6 +11,47 @@ import type {
 } from "@dev-agent/agent-core";
 
 const DEFAULT_MAX_OUTPUT_BYTES = 64 * 1024;
+
+/**
+ * Match top-level pnpm setup diagnostics only. A test may echo these words;
+ * script banners, test output or lifecycle failures make that ambiguous.
+ * Neither paths nor raw diagnostics belong in the public reason.
+ */
+export function pnpmValidationBlockReason(
+  check: ValidationCheck,
+  exitCode: number | undefined,
+  output: string | undefined,
+): string | undefined {
+  if (check.command.executable !== "pnpm" || !output || output.length > DEFAULT_MAX_OUTPUT_BYTES) return undefined;
+  const [first, ...body] = stripVTControlCharacters(output).split(/\r?\n/u)
+    .filter(line => line.trim() &&
+      !/^(?:Scope: all \d+ workspace projects|Already up to date|Done in [\d.]+m?s using pnpm v[\d.]+|Lockfile is up to date, resolution step is skipped)$/u.test(line.trim()));
+  const message = first?.trim();
+  if (!message) return undefined;
+  if (check.command.args.includes("--filter") && !body.length
+    && /^(?:Scope: 0 of \d+ workspace projects|No projects matched the filters(?: in (?:this workspace|"[^"]+"))?)$/u.test(message)) {
+    return "pnpm selected no workspace projects for this check";
+  }
+  if (exitCode !== 1) return undefined;
+  // A missing direct tool is different from a running script failing to
+  // resolve an import or a nested subprocess. Require all three signals.
+  const tool = /^\$ ([a-z0-9._-]+)(?:\s|$)/iu.exec(message)?.[1];
+  const missing = /^(?:\/bin\/)?sh: (?:\d+: )?([a-z0-9._-]+): (?:command )?not found$/iu.exec(body[0] ?? "")?.[1];
+  if (tool && missing === tool && body[1] === "[ELIFECYCLE] Command failed with exit code 127."
+    && body.slice(2).every(line => line === "Error: ERR_PNPM_RECURSIVE_RUN_FIRST_FAIL" || /^\s*[×│╰]/u.test(line))) {
+    return "pnpm could not start the package script executable";
+  }
+  // pnpm 12 formats wrapped diagnostic lines with six spaces.
+  if (body.some(line => !/^(?:\s*[×│╰]| {6}\S)/u.test(line))) return undefined;
+  if (/^(?:Error:\s*|\[)?ERR_PNPM_RECURSIVE_RUN_NO_SCRIPT(?:\]|\s|$)/u.test(message)) {
+    return "pnpm could not find the requested package script";
+  }
+  if (/^(?:Error:\s*|\[)?ERR_PNPM_(?:NO_OFFLINE_TARBALL|NO_OFFLINE_META|OUTDATED_LOCKFILE|NO_LOCKFILE|LOCKFILE_CONFIG_MISMATCH)(?:\]|\s|$)/u.test(message)
+    || (/^Error:\s+× installing dependencies$/u.test(message) && body[0]?.trimStart().startsWith("╰─▶ Failed to resolve dependency"))) {
+    return "pnpm could not prepare the workspace dependencies";
+  }
+  return undefined;
+}
 
 export interface ValidationRunnerOptions {
   /** Maximum UTF-8 bytes retained from stdout/stderr for one check. */
@@ -60,6 +102,7 @@ async function runValidation(
   }
 
   const results: ValidationCheckResult[] = [];
+  let blockReason = "validation was aborted";
   const signal = runOptions?.signal;
   for (let index = 0; index < plan.checks.length; index += 1) {
     const check = plan.checks[index]!;
@@ -99,8 +142,10 @@ async function runValidation(
 
       const checkResult = resultFromExecution(check, execution, elapsedSince(checkStartedAt), maxOutputBytes);
       results.push(checkResult);
-      if (checkResult.status === "failed" && stopOnFailure) {
-        appendSkipped(results, plan.checks, index + 1, "skipped because a previous check failed");
+      if (checkResult.status === "blocked" && checkResult.reason) blockReason = checkResult.reason;
+      if (stopOnFailure && (checkResult.status === "failed" || checkResult.status === "blocked")) {
+        appendSkipped(results, plan.checks, index + 1, checkResult.status === "blocked"
+          ? "skipped because a previous check was blocked" : "skipped because a previous check failed");
         break;
       }
     } catch (error) {
@@ -143,7 +188,7 @@ async function runValidation(
     checks: results,
     durationMs: elapsedSince(startedAt),
     summary: summarize(status, results),
-    ...(status === "blocked" ? { reason: "validation was aborted" } : {}),
+    ...(status === "blocked" ? { reason: blockReason } : {}),
   };
 }
 
@@ -154,6 +199,10 @@ function resultFromExecution(
   maxOutputBytes: number
 ): ValidationCheckResult {
   const timedOut = execution.timedOut === true;
+  if (!timedOut && check.command.executable === "pnpm") {
+    const block = pnpmValidationBlockReason(check, execution.exitCode, execution.stdout + "\n" + execution.stderr);
+    if (block) return blockedResult(check, block, durationMs, execution, undefined, maxOutputBytes);
+  }
   const failed = timedOut || execution.exitCode !== 0;
   const reason = timedOut
     ? `check timed out after ${check.command.timeoutMs}ms`

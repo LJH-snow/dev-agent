@@ -529,6 +529,7 @@ function sanitizePlanReview(value: unknown): Record<string, unknown> | undefined
   }
 
   const review = {
+    ...(candidate.missingTestManifest === true ? { missingTestManifest: true } : {}),
     changeSetId,
     createdAt,
     additions,

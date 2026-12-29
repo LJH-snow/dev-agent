@@ -78,6 +78,11 @@ export async function runCollaborativePlan(
   prompt: string,
   options: CollaborativePlanOptions,
 ): Promise<CollaborativePlanResult> {
+  const work = () => runPlan(prompt, options);
+  return options.model.withTurn ? options.model.withTurn(prompt, work) : work();
+}
+
+async function runPlan(prompt: string, options: CollaborativePlanOptions): Promise<CollaborativePlanResult> {
   const roles = options.roles?.length ? options.roles : DEFAULT_COLLABORATION_ROLES;
   const maxParallel = normalizeParallel(options.maxParallel);
   const results: CollaborationRoleResult[] = new Array(roles.length);

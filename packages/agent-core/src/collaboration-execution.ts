@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
 
-import type { ModelProvider } from "@dev-agent/model";
+import type { ChatUsage, ModelProvider } from "@dev-agent/model";
 import { denyDangerousPolicy, type ApprovalPolicy } from "./approval.js";
 import type { CollaborationRole } from "./collaboration.js";
 import { createAgentContext } from "./context.js";
+import { AgentHookRegistry } from "./hooks.js";
 import { AgentLoop, type AgentLoopOptions } from "./loop.js";
 import { InMemoryMemory, type AgentMemory } from "./memory.js";
 import type { ToolCollection } from "./tools.js";
@@ -202,6 +203,16 @@ export type CollaborationExecutionEvent =
 
 export interface CollaborativeExecutionOptions {
   readonly model: ModelProvider;
+  /** Workers can propose a plan but cannot access tools or produce a mergeable review. */
+  readonly readOnlyPlan?: boolean;
+  /** Observes worker calls without exposing messages, arguments, reasoning or tool results. */
+  readonly onTaskModel?: (observation: {
+    readonly taskId: string;
+    readonly phase: "started" | "reported";
+    readonly provider: ModelProvider["id"];
+    readonly model: string;
+    readonly usage?: ChatUsage;
+  }) => void;
   readonly tools?: ToolCollection;
   /**
    * Caller-owned named role bindings. A task's role label may select only one
@@ -289,7 +300,7 @@ export async function planCollaborativeTasks(
   }
   const maxTasks = normalizePositive(options.maxTasks, 8, "maxTasks", MAX_TASKS);
   try {
-    const completion = await options.model.chat(
+    const request = () => options.model.chat(
       [
         {
           role: "system",
@@ -312,6 +323,7 @@ export async function planCollaborativeTasks(
         maxTokens: 4_000,
       },
     );
+    const completion = await (options.model.withTurn ? options.model.withTurn(prompt, request) : request());
     const parsed = parseTaskPlan(completion.content);
     if (parsed.length > 0) {
       return createCollaborationTaskGraph(parsed.slice(0, maxTasks)).tasks;
@@ -581,7 +593,16 @@ export function createCollaborativeExecution(
     }
   };
 
-  const promise = execute();
+  // Keep the reviewed user request as the sole routing input across retries and handoffs.
+  // Explicit bindings remain separate and a fully bound graph never resolves the default.
+  const models = new Set(graph.tasks.map(task => roleByTaskId.get(task.id)?.model ?? options.model));
+  let run = execute;
+  for (const model of models) {
+    if (!model.withTurn) continue;
+    const work = run;
+    run = () => model.withTurn!(options.prompt, work);
+  }
+  const promise = run();
   return { promise, cancel, cancelTask };
 
   async function execute(): Promise<CollaborationExecutionResult> {
@@ -725,6 +746,11 @@ export function createCollaborativeExecution(
           emit({ type: "task.failed", taskId: task.id, result: failed });
           return;
         }
+        if (controller.signal.aborted) {
+          await disposeAfterCancellation(workspace);
+          markCancelled(task, cancelledTasks.get(task.id) ?? "collaboration cancelled", attempt, startedAt);
+          return;
+        }
         taskResults.set(task.id, {
           ...createQueuedResult(task),
           status: "running",
@@ -740,13 +766,14 @@ export function createCollaborativeExecution(
         });
 
         try {
+          controller.signal.throwIfAborted();
           const memory = options.createMemory?.(task) ?? new InMemoryMemory();
           const roleBinding = roleByTaskId.get(task.id);
           const scopedTools = taskTools.get(task.id);
           const roleScopedTools = roleBinding?.tools === undefined
             ? scopedTools ?? options.tools
             : intersectTaskTools(scopedTools ?? options.tools, roleBinding.tools, task.id);
-          const lease = options.createTaskToolLease === undefined
+          const lease = options.readOnlyPlan || options.createTaskToolLease === undefined
             ? undefined
             : await options.createTaskToolLease(
                 task,
@@ -757,10 +784,18 @@ export function createCollaborativeExecution(
               );
           let result: Awaited<ReturnType<AgentLoop["run"]>>;
           try {
+            const model = roleBinding?.model ?? options.model;
+            const hooks = options.onTaskModel ? new AgentHookRegistry() : undefined;
+            hooks?.register("before.model", () => options.onTaskModel?.({
+              taskId: task.id, phase: "started", provider: model.id, model: model.model,
+            }));
+            hooks?.register("after.model", ({ usage }) => options.onTaskModel?.({
+              taskId: task.id, phase: "reported", provider: model.id, model: model.model, usage,
+            }));
             const loop = new AgentLoop({
-              model: roleBinding?.model ?? options.model,
+              model, hooks,
               ...(roleBinding?.instructions === undefined ? {} : { systemPrompt: roleBinding.instructions }),
-              tools: lease?.tools ?? roleScopedTools,
+              tools: options.readOnlyPlan ? undefined : lease?.tools ?? roleScopedTools,
               ...(roleBinding?.budget === undefined ? {} : { budget: roleBinding.budget }),
               ...(options.toolSandboxProfile === undefined
                 ? {}
@@ -785,9 +820,10 @@ export function createCollaborativeExecution(
           );
             result = await loop.run(
               context,
-              buildTaskPrompt(options.prompt, task, dependencyHandoffs(task, taskResults)),
+              buildTaskPrompt(options.prompt, task, dependencyHandoffs(task, taskResults), options.readOnlyPlan),
               {
                 mode: "normal",
+                ...(options.readOnlyPlan ? { toolAccess: "none" } : {}),
                 signal: controller.signal,
                 ...(options.attachedContext === undefined
                   ? {}
@@ -798,17 +834,20 @@ export function createCollaborativeExecution(
           } finally {
             await lease?.dispose?.();
           }
+          controller.signal.throwIfAborted();
           if (result.state.status === "error") {
             throw new Error(result.state.lastError ?? "task agent failed");
           }
           const diff = await options.workspaceProvider.inspect(workspace, {
             signal: controller.signal,
           });
+          controller.signal.throwIfAborted();
           const validation = options.workspaceProvider.validate === undefined
             ? undefined
             : await options.workspaceProvider.validate(workspace, task, {
                 signal: controller.signal,
               });
+          controller.signal.throwIfAborted();
           const completed: CollaborationTaskResult = {
             ...createQueuedResult(task),
             status: "completed",
@@ -819,6 +858,8 @@ export function createCollaborativeExecution(
             diff,
             ...(validation === undefined ? {} : { validation }),
           };
+          // A late result must never unlock dependents or authorize a review.
+          controller.signal.throwIfAborted();
           taskResults.set(task.id, completed);
           emit({ type: "task.completed", taskId: task.id, result: completed });
           return;
@@ -933,11 +974,11 @@ export function createCollaborativeExecution(
       deletions += task.diff?.deletions ?? 0;
       for (const conflict of task.diff?.conflicts ?? []) conflicts.add(conflict);
     }
-    const mergeable = tasks.every((task) => task.status === "completed") &&
+    const ready = !overallController.signal.aborted && tasks.every((task) => task.status === "completed") &&
       conflicts.size === 0;
     return {
-      status: mergeable ? "ready" : "blocked",
-      mergeable,
+      status: ready ? "ready" : "blocked",
+      mergeable: ready && !options.readOnlyPlan,
       tasks,
       changedFiles: [...changedFiles].sort(),
       additions,
@@ -1091,6 +1132,7 @@ function buildTaskPrompt(
   prompt: string,
   task: CollaborationTask,
   handoffs: readonly CollaborationTaskHandoff[] = [],
+  readOnlyPlan = false,
 ): string {
   const sections = [
     `COLLABORATIVE EXECUTION REQUEST`,
@@ -1104,6 +1146,10 @@ function buildTaskPrompt(
   ];
   if (handoffs.length > 0) {
     sections.push("", formatDependencyHandoffs(handoffs));
+  }
+  if (readOnlyPlan) {
+    const instruction = "\n\nThis is a read-only planning task. Provide analysis and proposed checks only. Do not use tools or claim you changed files or ran checks.";
+    return truncate(sections.join("\n"), MAX_TASK_PROMPT_CHARS - instruction.length) + instruction;
   }
   sections.push(
     "",

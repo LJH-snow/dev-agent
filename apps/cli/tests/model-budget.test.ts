@@ -148,3 +148,11 @@ test("zero limits block before the first request and invalid limits fail closed"
   assert.throws(() => new SessionModelBudget({ maxCostUsd: NaN }));
   assert.throws(() => new SessionModelBudget({ maxDurationMs: Infinity }));
 });
+
+test("a missing bill under a cost limit blocks later calls even without a token limit", async () => {
+  const budget = new SessionModelBudget({ maxCostUsd: 1 }, { test: { inputPerMillion: 1, outputPerMillion: 1 } });
+  const provider = budget.wrap(model(async () => ({ content: "no bill" })));
+  await assert.rejects(provider.chat([]), /unknown usage/);
+  await assert.rejects(provider.chat([]), /unknown usage/);
+  assert.equal(budget.snapshot().requests, 1);
+});

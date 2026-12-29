@@ -19,6 +19,7 @@ export * from "./extensions.js";
 export * from "./hooks.js";
 export * from "./loop.js";
 export * from "./memory.js";
+export * from "./project-memory.js";
 export * from "./prompts.js";
 export * from "./scheduler.js";
 export * from "./security-audit-history.js";
@@ -31,3 +32,6 @@ export * from "./validation.js";
 export * from "@dev-agent/runtime-events";
 
 export * from "./agents.js";
+export * from "./team-board.js";
+export * from "./project-run-store.js";
+export * from "./evaluation-history.js";

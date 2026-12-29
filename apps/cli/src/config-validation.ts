@@ -272,13 +272,36 @@ function validateRouting(config: Record<string, unknown>, diagnostics: ConfigDia
   if (hasOwn(routing, "mode") && routing.mode !== "auto" && routing.mode !== "manual") {
     addDiagnostic(diagnostics, "routing.mode", "invalid_enum", "routing.mode must be auto or manual.");
   }
+  if (hasOwn(routing, "useEvaluations") && typeof routing.useEvaluations !== "boolean") {
+    addDiagnostic(diagnostics, "routing.useEvaluations", "invalid_type", "routing.useEvaluations must be a boolean.");
+  }
+  if (hasOwn(routing, "taskTiers")) {
+    const mappings = routing.taskTiers;
+    const profiles = routing.profiles;
+    if (!isPlainRecord(mappings) || Object.entries(mappings).some(([task, tier]) =>
+      !["bugfix", "feature", "refactor"].includes(task) || typeof tier !== "string"
+      || !["fast", "balanced", "deep"].includes(tier) || !isPlainRecord(profiles) || !hasOwn(profiles, tier))) {
+      addDiagnostic(diagnostics, "routing.taskTiers", "invalid_enum", "Map bugfix, feature or refactor to a configured routing tier.");
+    }
+  }
   if (hasOwn(routing, "profiles")) {
     const profiles = routing.profiles;
     if (!isPlainRecord(profiles)) addDiagnostic(diagnostics, "routing.profiles", "invalid_type", "routing.profiles must be an object.");
     else {
       for (const key of Object.keys(profiles)) {
         if (!["fast", "balanced", "deep"].includes(key)) addDiagnostic(diagnostics, `routing.profiles.${key}`, "unknown_field", "Unknown routing profile.");
-        else if (typeof profiles[key] !== "string" || profiles[key].trim() === "") addDiagnostic(diagnostics, `routing.profiles.${key}`, "invalid_string", "Routing profile must be a non-empty string.");
+        else {
+          const value = profiles[key];
+          const names = Array.isArray(value) ? value : [value];
+          const defined = config.profiles;
+          if (!names.length || names.length > 8 || names.some(name =>
+            typeof name !== "string" || !name.trim() || name.length > 128 || /[\x00-\x1f\x7f-\x9f]/u.test(name)
+            || !isPlainRecord(defined) || !hasOwn(defined, name.trim()))
+            || new Set(names.map(name => name.trim())).size !== names.length) {
+            addDiagnostic(diagnostics, `routing.profiles.${key}`, "invalid_string",
+              "Use one declared profile or up to eight distinct declared profiles.");
+          }
+        }
       }
     }
   }

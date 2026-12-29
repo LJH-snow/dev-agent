@@ -24,6 +24,7 @@ export function createGitHubDeliveryLoopUI({
   fetcher = globalThis.fetch?.bind(globalThis),
   translate = (key) => key,
   getSessionId = () => "desktop-default",
+  canCheckLineage = () => true,
   getFallbackRepo = () => "",
   onPrSelected = () => {},
 } = {}) {
@@ -163,6 +164,7 @@ export function createGitHubDeliveryLoopUI({
     if (typeof fetcher !== "function") return false;
     const current = sessionId();
     const id = ++lineageSequence;
+    if (!canCheckLineage(current)) return false;
     try {
       const response = await fetcher(`/api/github/repair-lineage?sessionId=${encodeURIComponent(current)}`);
       const payload = await response.json().catch(() => ({}));

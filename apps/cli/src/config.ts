@@ -61,7 +61,9 @@ export interface CliConfig extends ProviderManagementConfig {
   readonly pricing?: PriceTable;
   readonly routing?: {
     readonly mode?: "auto" | "manual";
-    readonly profiles?: Partial<Record<"fast" | "balanced" | "deep", string>>;
+    readonly useEvaluations?: boolean;
+    readonly taskTiers?: Partial<Record<"bugfix" | "feature" | "refactor", "fast" | "balanced" | "deep">>;
+    readonly profiles?: Partial<Record<"fast" | "balanced" | "deep", string | readonly string[]>>;
     readonly budget?: { readonly maxTokens?: number; readonly maxCostUsd?: number; readonly maxDurationMs?: number };
   };
   readonly approvalMode?: ApprovalMode;

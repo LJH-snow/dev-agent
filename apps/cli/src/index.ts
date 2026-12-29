@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 
-import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { performance } from "node:perf_hooks";
@@ -13,6 +12,7 @@ import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
 import React from "react";
 import { render as renderInk } from "ink";
+import { prepareInkKeyboard } from "./ink/terminal-negotiation.js";
 import {
   createTaskStatusBridge,
   scheduleInteractiveTask,
@@ -45,7 +45,10 @@ import {
   AgentRunTrace,
   AgentTaskScheduler,
   type AgentTaskExecutionContext,
-  createCollaborativeExecution,
+  createTrackedCollaborativeExecution,
+  projectEvaluationReader,
+  TeamBoardStore,
+  type TrackedCollaborationExecutionHandle,
   createCollaborationTaskGraph,
   planCollaborativeTasks,
   runCollaborativePlan as runCollaborativePlanWorkflow,
@@ -185,7 +188,6 @@ import {
 import { persistInkTheme } from "./theme-preferences.js";
 import { executeProviderCommand, type ProviderCommand } from "./provider-command.js";
 import { formatModelSelectionMetadata, resolveModelSelection, SUPPORTED_PROVIDER_IDS, type ModelSelection, type ModelSelectionResult } from "./model-profiles.js";
-import { FallbackModelProvider } from "./fallback-provider.js";
 import { GitCollaborationWorkspaceProvider } from "./collaboration-worktree.js";
 import { resolveSpecialistRoles } from "./specialist-roles.js";
 import {
@@ -284,12 +286,11 @@ import {
   executeProjectMemoryCommand,
   isProjectMemoryCommand,
   ProjectMemoryStore,
+  projectMemoryFilePath,
 } from "./project-memory.js";
 import {
-  AdaptiveModelProvider,
   executeModelRoutingCommand,
   ModelRoutingController,
-  resolveModelRoutingConfig,
 } from "./model-routing.js";
 import { SessionModelBudget } from "./model-budget.js";
 import { formatSecurityScan, parseSecurityCommand, scanWorkspace, type SecurityScanResult } from "./security-center.js";
@@ -304,10 +305,8 @@ import {
 } from "./security-audit-history.js";
 import { LocalSkillMarketplace } from "./skill-marketplace.js";
 import {
-  createAnthropicProvider,
-  createGeminiProvider,
-  createOllamaProvider,
-  createOpenAIProvider,
+  ProfileSession,
+  createConfiguredProvider,
   estimateCost,
   type ChatUsage,
   type ModelProvider,
@@ -363,6 +362,7 @@ const CLI_USAGE = [
   "  --host <host>                   A2A bind host (default: 127.0.0.1)",
   "  --port <port>                   A2A bind port (default: 4320)",
   "  --tools                          List available tools without a provider",
+  "  --preview-route <prompt>         Preview model selection without sending the prompt",
   "  --doctor                         Check the local runtime environment",
   "  --check-update                   Check npm for a newer CLI version (with --doctor)",
   "  -v, --version                    Print the CLI version",
@@ -436,6 +436,7 @@ const CLI_FLAGS: Readonly<Record<string, "none" | "one" | "two" | "optional">> =
   "--no-stream": "none",
   "--json": "none",
   "--once": "one",
+  "--preview-route": "one",
   "--session": "one",
   "--resume": "one",
   "--session-delete": "one",
@@ -1254,6 +1255,84 @@ async function runExplicitCliCommand(
   }
 }
 
+function cliModelSelection(args: readonly string[], config: CliConfig) {
+  return resolveModelSelection({
+    config: config as unknown as { readonly [key: string]: unknown },
+    provider: flagValue(args, "--provider"),
+    model: flagValue(args, "--model"),
+    profile: flagValue(args, "--profile"),
+    alias: flagValue(args, "--alias"),
+    env: process.env,
+  });
+}
+
+function cliProfileSession(
+  workingDirectory: string, config: CliConfig, modelSelection: ModelSelectionResult,
+  speedMode = new ModelSpeedModeController(), onSelection?: (selection: ModelSelectionResult) => void,
+) {
+  return new ProfileSession({
+    config: { ...config }, initial: modelSelection, speed: speedMode,
+    readEvaluations: projectEvaluationReader(workingDirectory),
+    pinned: modelSelection.metadata.source === "explicit" ||
+      ["DEV_AGENT_MODEL_PROVIDER", "DEV_AGENT_MODEL", "DEV_AGENT_MODEL_PROFILE", "DEV_AGENT_MODEL_ALIAS"]
+        .some(key => !!process.env[key]?.trim()),
+    create: selection => createConcreteModelProvider(config, selection),
+    onSelection,
+  });
+}
+
+type RoutePreview = Awaited<ReturnType<ProfileSession["preview"]>>;
+
+function evaluationLines(evidence: RoutePreview["evaluation"]) {
+  if (!evidence) return [];
+  return [
+    `Evaluation: ${evidence.category} · ${evidence.status}`,
+    ...(evidence.reference ? [`  Report: ${evidence.reference.runId}${evidence.reference.outputLimited ? " · output-limit" : ""}`] : []),
+    ...evidence.comparisons.map(row =>
+      `  ${evidence.winner} ${row.passed}/${row.total} vs ${row.opponent} ${row.otherPassed}/${row.total} · ${row.runId}`),
+  ];
+}
+
+function previewText(routing: RoutePreview) {
+  const cost = routing.estimatedRequestCostUsd;
+  return [
+    `Preview: ${routing.provider}/${routing.model} · ${routing.tier} · ${routing.reason}`,
+    ...(routing.task ? [`Task rule: ${routing.task} → ${routing.tier}`] : []),
+    ...evaluationLines(routing.evaluation),
+    `Estimated first request: ${cost === null ? "unknown price" : "$" + formatCost(cost)} · No request sent.`,
+  ].join("\n");
+}
+
+const previewUnavailable = "Cannot preview this route. Check the configured models, credentials and budget.";
+
+// Run before initializing the executor, tools, MCP servers or conversation state.
+async function previewCliRoute(args: readonly string[], json: boolean) {
+  const allowed = new Set(["--preview-route", "--config", "--cwd", "--project-state", "--provider", "--model",
+    "--profile", "--alias", "--json", "--non-interactive"]);
+  const flags = args.filter(value => value.startsWith("-"));
+  const prompt = flagValue(args, "--preview-route");
+  if (!prompt?.trim() || prompt.length > 65_536 || !args[0]?.startsWith("-")
+    || flags.some(value => !allowed.has(value)) || new Set(flags).size !== flags.length) {
+    emitCliError("Use --preview-route with a prompt and optional model, config or directory flags only.", json);
+    process.exitCode = EXIT_CODES.usage_error;
+    return;
+  }
+  try {
+    const root = resolveWorkingDirectory(flagValue(args, "--cwd"));
+    assertWorkingDirectory(root);
+    const project = args.includes("--project-state");
+    const path = resolveConfigPath(flagValue(args, "--config"), process.env, homedir(), root, project);
+    if (args.includes("--config") && !existsSync(path)) throw new Error("Missing configuration");
+    const config = loadConfig(path, process.env, root, project);
+    const session = cliProfileSession(root, config, cliModelSelection(args, config));
+    const routing = await session.preview(prompt);
+    console.log(json ? JSON.stringify({ preview: true, routing }) : safeTerminalText(previewText(routing)));
+  } catch {
+    emitCliError(previewUnavailable, json);
+    process.exitCode = EXIT_CODES.execution_error;
+  }
+}
+
 export interface CliMainOptions {
   readonly startupSignal?: AbortSignal;
   /** Private detached-worker context; never populated from normal CLI arguments. */
@@ -1284,6 +1363,10 @@ export async function main(argv: string[], options: CliMainOptions = {}): Promis
   if (argError) {
     emitCliError(argError, jsonErrorOutput);
     process.exitCode = 1;
+    return;
+  }
+  if (args.includes("--preview-route")) {
+    await previewCliRoute(args, jsonOutput);
     return;
   }
   if (args.includes("--check-update") && !args.includes("--doctor")) {
@@ -2046,14 +2129,7 @@ export async function main(argv: string[], options: CliMainOptions = {}): Promis
     // project even when its configured provider has no credentials locally.
     let modelSelection: ModelSelectionResult;
     try {
-      modelSelection = resolveModelSelection({
-        config: config as unknown as { readonly [key: string]: unknown },
-        provider: flagValue(args, "--provider"),
-        model: flagValue(args, "--model"),
-        profile: flagValue(args, "--profile"),
-        alias: flagValue(args, "--alias"),
-        env: process.env,
-      });
+      modelSelection = cliModelSelection(args, config);
     } catch (error) {
       const message = error instanceof Error ? error.message : "Model selection failed.";
       const legacyProvider = flagValue(args, "--provider") ?? process.env.DEV_AGENT_MODEL_PROVIDER ?? config.defaultProvider;
@@ -2068,27 +2144,9 @@ export async function main(argv: string[], options: CliMainOptions = {}): Promis
     }
     let activeModelSelection = modelSelection;
     const speedMode = new ModelSpeedModeController();
-    const modelRoutingConfig = resolveModelRoutingConfig(config.routing);
-    const modelRouting = new ModelRoutingController(speedMode);
-    if (modelRoutingConfig.mode === "manual") modelRouting.setManualMode(speedMode.mode);
-    const baseProvider = createProvider(
-      config,
-      modelSelection,
-      (next) => {
-        activeModelSelection = next;
-      },
-      speedMode,
-    );
-    const adaptiveProvider = new AdaptiveModelProvider({
-      controller: modelRouting,
-      initial: baseProvider,
-      getProvider: (mode, policy, previous) => {
-        if (policy === "auto") speedMode.setMode(mode);
-        return previous;
-      },
-    });
-    const modelBudget = new SessionModelBudget(modelRoutingConfig.budget, config.pricing);
-    const provider = modelBudget.wrap(adaptiveProvider);
+    const profileSession = cliProfileSession(workingDirectory, config, modelSelection, speedMode,
+      selection => { activeModelSelection = selection; });
+    const { provider, controller: modelRouting, budget: modelBudget } = profileSession;
     const projectContext = new ProjectContextManager({ workingDirectory });
     await projectContext.refresh();
     if (args.includes("--a2a")) {
@@ -2360,6 +2418,9 @@ export async function main(argv: string[], options: CliMainOptions = {}): Promis
       ...streaming.callbacks(),
     });
 
+    const projectMemory = new ProjectMemoryStore({
+      filePath: projectMemoryFilePath(workingDirectory, projectState), projectRoot: workingDirectory,
+    });
     if (oncePrompt) {
       const prepared = await prepareInteractivePrompt(oncePrompt, workingDirectory);
       const attachedContext = [prepared.context, options.jobAttachedContext]
@@ -2373,6 +2434,7 @@ export async function main(argv: string[], options: CliMainOptions = {}): Promis
         jsonOutput,
         {
           model: () => provider.model,
+          profileSession, projectMemory,
           pricing: config.pricing,
           selection: () => activeModelSelection,
           trace,
@@ -2428,9 +2490,8 @@ export async function main(argv: string[], options: CliMainOptions = {}): Promis
         ));
       },
     });
-    const projectMemory = new ProjectMemoryStore({
-      filePath: projectMemoryFilePath(workingDirectory, projectState),
-    });
+    const teamBoard = new TeamBoardStore({ projectRoot: workingDirectory });
+    const mergeReports = new WeakMap<CollaborationReview, TrackedCollaborationExecutionHandle["recordMerge"]>();
     const skillMarketplace = new LocalSkillMarketplace({ workingDirectory });
     const securityAuditHistory = new SecurityAuditHistoryStore({
       stateFile: join(sessionDir(workingDirectory, projectState), "security-audit-history.json"),
@@ -2446,8 +2507,8 @@ export async function main(argv: string[], options: CliMainOptions = {}): Promis
               controller: inkController,
               persistTheme: (theme) => persistInkTheme(resolvedConfigPath, theme),
             },
-      provider: provider.id,
-      model: provider.model,
+      get provider() { return provider.id; },
+      get model() { return provider.model; },
       streaming: streamingEnabled,
       mcpCount: mcpSessions.length,
       executor: getExecutorMode(executor),
@@ -2542,7 +2603,7 @@ export async function main(argv: string[], options: CliMainOptions = {}): Promis
         if (review.status !== "confirmed") {
           throw new CollaborationScopeReviewCancelledError();
         }
-        return createCollaborativeExecution({
+        const tracked = createTrackedCollaborativeExecution({
           model: provider,
           tools: collaborationTools,
           roleBindings,
@@ -2567,12 +2628,17 @@ export async function main(argv: string[], options: CliMainOptions = {}): Promis
           ),
           maxTurns: 4,
           onEvent: options?.onEvent,
-        });
+        }, { store: teamBoard, source: "cli", pricing: config.pricing });
+        void tracked.promise.then(({ review }) => mergeReports.set(review, tracked.recordMerge), () => {});
+        return tracked;
       },
-      mergeCollaborativeReview: (review, options) =>
-        activeCollaborationWorkspaces.merge(review, {
+      mergeCollaborativeReview: async (review, options) => {
+        const result = await activeCollaborationWorkspaces.merge(review, {
           signal: options?.signal ?? new AbortController().signal,
-        }),
+        });
+        await mergeReports.get(review)?.(result);
+        return result;
+      },
       disposeCollaborativeWorkspaces: () => activeCollaborationWorkspaces.disposeAll(),
       consumePlanReview: () => {
         const review = latestPlanReview;
@@ -2581,6 +2647,7 @@ export async function main(argv: string[], options: CliMainOptions = {}): Promis
       },
     }, jsonOutput, {
       model: () => provider.model,
+      profileSession, projectMemory,
       pricing: config.pricing,
       selection: () => activeModelSelection,
       trace,
@@ -2679,20 +2746,6 @@ function memoryFilePath(
     resolveRuntimePath(process.env.DEV_AGENT_MEMORY_FILE, baseDirectory) ??
     join(sessionDir(baseDirectory, projectState), `${sessionId}.json`)
   );
-}
-
-function projectMemoryFilePath(
-  baseDirectory = process.cwd(),
-  projectState = false,
-): string {
-  const configured = resolveRuntimePath(process.env.DEV_AGENT_PROJECT_MEMORY_FILE, baseDirectory);
-  if (configured !== undefined) return configured;
-  if (projectState) return join(baseDirectory, ".dev-agent", "project-memory.json");
-  const projectKey = createHash("sha256")
-    .update(resolve(baseDirectory))
-    .digest("hex")
-    .slice(0, 24);
-  return join(homedir(), ".dev-agent", "project-memory", `${projectKey}.json`);
 }
 
 /** True when the file exists but cannot be read back as a memory file. */
@@ -3525,6 +3578,46 @@ async function clearPersistedPendingAutoFixReview(
   }
 }
 
+function selectManualMode(ui: InteractiveUiOptions, mode: ModelSpeedMode, session?: ProfileSession): boolean {
+  const routing = session?.snapshot();
+  if (session && routing?.configured && !routing.pinned) return session.setMode(mode);
+  // With no mappings or with explicit model flags, :mode only changes reasoning effort.
+  ui.modelRouting.setManualMode(mode);
+  return true;
+}
+
+async function routingCommand(command: string, ui: InteractiveUiOptions, session?: ProfileSession): Promise<string | undefined> {
+  const value = normalizeInteractiveCommand(command);
+  if (value === ":route preview" || value.startsWith(":route preview ")) {
+    const draft = value.slice(":route preview".length).trim();
+    if (!session || !draft) return "Usage: :route preview <prompt>";
+    try { return previewText(await session.preview(draft)); }
+    catch { return previewUnavailable; }
+  }
+  if (value === ":route manual" && !selectManualMode(ui, ui.modelRouting.currentMode, session)) {
+    return "Choose a configured tier with :mode before switching to manual routing.";
+  }
+  const result = executeModelRoutingCommand(command, ui.modelRouting, ui.modelBudget, session);
+  if (value !== ":route" || !session || !result) return result;
+  const { configured, pinned, candidates, last, history, useEvaluations, evaluationsAvailable, taskTiers } = session.snapshot();
+  if (!configured) return result;
+  const evidence = last?.evaluation;
+  return [
+    result,
+    ...(pinned ? ["Explicit provider or model selection is pinned."] : []),
+    ...Object.entries(taskTiers ?? {}).map(([kind, tier]) => `Task rule: ${kind} → ${tier}`),
+    ...(evaluationsAvailable ? [`Coding evaluations: ${useEvaluations ? "on" : "off"} in auto mode · :route eval on|off`] : []),
+    ...(last ? [`Last request: ${last.provider}/${last.model} · ${last.tier} · ${last.reason}`] : []),
+    ...(last?.usedFallback ? [`Configured fallback used. Initial choice: ${last.primary}.`] : []),
+    ...evaluationLines(evidence),
+    ...candidates.map(row => {
+      const sample = history.find(item => item.tier === row.tier && item.profile === row.profile);
+      const stats = sample ? ` · ${sample.successes} succeeded, ${sample.failures} failed, avg ${sample.averageMs} ms` : "";
+      return `- ${row.tier}: ${row.profile} (${row.provider}/${row.model})${stats}`;
+    }),
+  ].join("\n");
+}
+
 interface PromptRunOptions {
   readonly mode?: "normal" | "plan";
   readonly attachedContext?: string;
@@ -3861,7 +3954,7 @@ async function projectMemoryCommandMessage(
       const answer = questionBox.ask
         ? await questionBox.ask(`${prompt} [y/N] `, signal)
         : "";
-      return answer.trim().toLowerCase().startsWith("y");
+      return /^(?:y|yes)$/iu.test(answer.trim());
     },
   });
   return safeTerminalText(result.message);
@@ -4221,14 +4314,15 @@ async function interactive(
     console.log();
   };
 
-  printHeader();
-
   // Each prompt continues from the previous run's context, so `turns` and
   // `usage` accumulate across the session instead of restarting every time.
   let current = context;
   let pendingPlan: PendingPlan | undefined;
   const liveAutoFixChangeSets = new Set<string>();
   let pendingAutoFixReview = await loadPendingAutoFixReview(context, liveAutoFixChangeSets);
+  // Piped clients use the banner as their readiness signal. Finish async
+  // restoration before advertising readiness so the first command cannot be lost.
+  printHeader();
   const scheduleTask = <T>(
     options: {
       run: (task: AgentTaskExecutionContext) => Promise<T> | T;
@@ -4661,8 +4755,11 @@ async function interactive(
 
   try {
     for (;;) {
+      // A local command can finish asynchronously after the stream closed.
+      // Asking again then rejects immediately and can starve the close event.
+      if (inputEnded || interrupted) break;
       const inputResult = await Promise.race([
-        rl.question("> ").catch(() => ""),
+        rl.question("> ").catch(() => null),
         interrupt.then(() => null),
         inputClosed.then(() => null),
       ]);
@@ -5284,7 +5381,7 @@ async function interactive(
           });
         } else {
           console.log(
-            "Commands: :help, :clear, :model, :project [refresh], :instructions [refresh], :mode fast|balanced|deep, :route [auto|manual], :budget [tokens|cost|duration], :bench [prompt], :history [count], :plan <request>, :team <request>, :apply, :trace, :tasks, :task <id>, :agents, :agent <id>, :extensions, :extension <id>, :validate <changeSetId>, :autofix [1-3], :autofix review, :autofix apply, :autofix discard, :branch [create <name>], :commit [--all] <message>, :push [remote] [branch], :pr [--base <branch>] <title>, :memory [add|search|forget], :security, :marketplace [list|search|install|disable|enable], :cleanup ..., exit, quit"
+            "Commands: :help, :clear, :model, :project [refresh], :instructions [refresh], :mode fast|balanced|deep, :route [auto|manual|eval on|eval off|preview <prompt>], :budget [tokens|cost|duration], :bench [prompt], :history [count], :plan <request>, :team <request>, :apply, :trace, :tasks, :task <id>, :agents, :agent <id>, :extensions, :extension <id>, :validate <changeSetId>, :autofix [1-3], :autofix review, :autofix apply, :autofix discard, :branch [create <name>], :commit [--all] <message>, :push [remote] [branch], :pr [--base <branch>] <title>, :memory [suggest|accept|add|context|search|recall|forget], :security, :marketplace [list|search|install|disable|enable], :cleanup ..., exit, quit"
           );
         }
         continue;
@@ -5341,7 +5438,7 @@ async function interactive(
         continue;
       }
 
-      const routingMessage = executeModelRoutingCommand(command, ui.modelRouting, ui.modelBudget);
+      const routingMessage = await routingCommand(command, ui, cost?.profileSession);
       if (routingMessage !== undefined) {
         if (ui.rich) streaming.withComposerHidden(() => console.log(safeTerminalText(routingMessage)));
         else console.log(safeTerminalText(routingMessage));
@@ -5355,7 +5452,12 @@ async function interactive(
           if (ui.rich) streaming.withComposerHidden(() => console.log(message));
           else console.log(message);
         } else {
-          if (modeCommand.kind === "set") ui.modelRouting.setManualMode(modeCommand.mode);
+          if (modeCommand.kind === "set" && !selectManualMode(ui, modeCommand.mode, cost?.profileSession)) {
+            const warning = "This routing tier has no configured profile. The current selection is unchanged.";
+            if (ui.rich) streaming.withComposerHidden(() => console.log(warning));
+            else console.log(warning);
+            continue;
+          }
           const message = `Speed mode: ${ui.speedMode.mode} · ${describeSpeedModeSupport(
             { id: ui.provider as ModelProvider["id"], model: ui.model },
             ui.speedMode.mode,
@@ -5687,9 +5789,7 @@ async function interactiveInk(
       : typeof cost.model === "function"
         ? cost.model()
         : cost.model;
-    const runCost = result.usage && modelName !== undefined
-      ? estimateCost(result.usage, modelName, cost?.pricing)
-      : undefined;
+    const runCost = promptCost(result, modelName, cost);
     ink.store.setSummary({
       status: result.state.status,
       turns: result.state.turns,
@@ -5728,7 +5828,7 @@ async function interactiveInk(
         });
         if (runTask) return runTask(signal);
         await ui.projectContext.refresh();
-        return loop.run(current, prompt, {
+        return runProjectTurn(loop, current, prompt, cost, {
             signal,
             ...(runOptions.mode === undefined ? {} : { mode: runOptions.mode }),
             toolAccess: runOptions.toolAccess ?? (
@@ -6288,6 +6388,7 @@ async function interactiveInk(
   const onSigint = (): void => {
     cancel();
   };
+  const keyboard = await prepareInkKeyboard(process.stdin, process.stdout);
   process.on("SIGINT", onSigint);
   normalizeTerminalSize();
   process.stdout.on("resize", normalizeTerminalSize);
@@ -6306,7 +6407,7 @@ async function interactiveInk(
   // backwards-compatible and pipes/non-interactive sessions stay unchanged.
   const useAlternateScreen = alternateScreenEnabled() && process.stdout.isTTY === true;
 
-  instance = renderInk(
+  const mount = () => renderInk(
     React.createElement(InkCliApp, {
       store: ink.store,
       controller: ink.controller,
@@ -6347,10 +6448,8 @@ async function interactiveInk(
       stderr: process.stderr,
       exitOnCtrlC: false,
       patchConsole: true,
-      // Kitty keyboard protocol: lets the composer tell Shift+Enter (newline)
-      // apart from Enter (submit) in terminals that support the protocol.
-      // "auto" probes support and silently falls back to legacy input.
-      kittyKeyboard: { mode: "auto", flags: ["disambiguateEscapeCodes"] },
+      // Probe before mounting so every input byte has exactly one reader.
+      kittyKeyboard: { mode: keyboard.mode, flags: ["disambiguateEscapeCodes"] },
       // Welcome, transcript, and panels share a managed viewport above the
       // measured composer shell. Use Ink's
       // standard log-update renderer: the incremental diff misplaces cursor
@@ -6906,7 +7005,7 @@ async function interactiveInk(
       );
       return true;
     }
-    const routingMessage = executeModelRoutingCommand(command, ui.modelRouting, ui.modelBudget);
+    const routingMessage = await routingCommand(command, ui, cost?.profileSession);
     if (routingMessage !== undefined) {
       ink.store.addNotice(safeTerminalText(routingMessage));
       return true;
@@ -6916,7 +7015,10 @@ async function interactiveInk(
       if (modeCommand.kind === "invalid") {
         ink.store.addNotice("Usage: :mode fast|balanced|deep");
       } else {
-        if (modeCommand.kind === "set") ui.modelRouting.setManualMode(modeCommand.mode);
+        if (modeCommand.kind === "set" && !selectManualMode(ui, modeCommand.mode, cost?.profileSession)) {
+          ink.store.addNotice("This routing tier has no configured profile. The current selection is unchanged.");
+          return true;
+        }
         ink.store.setSpeedMode(ui.speedMode.mode);
         ink.store.addNotice(`Speed mode: ${ui.speedMode.mode} · ${describeSpeedModeSupport(
           { id: ui.provider as ModelProvider["id"], model: ui.model },
@@ -7045,6 +7147,7 @@ async function interactiveInk(
   };
 
   try {
+    instance = mount();
     await initialRender;
     while (!closed) {
       const item = await ink.controller.nextPrompt();
@@ -7090,16 +7193,28 @@ async function interactiveInk(
     questionBox.askText = undefined;
     questionBox.onApprovalRequest = undefined;
     close();
+    keyboard.restore();
   }
 }
 
 interface UsageCostOptions {
+  readonly profileSession?: ProfileSession;
+  readonly projectMemory?: ProjectMemoryStore;
   readonly model: string | (() => string);
   readonly pricing?: PriceTable;
   readonly selection?: () => ModelSelectionResult;
   readonly trace?: AgentRunTrace;
   readonly speedMode?: () => ModelSpeedMode;
   readonly projectContext?: ProjectContextManager;
+}
+
+function promptCost(result: AgentContext, model: string | undefined, options?: UsageCostOptions): number | undefined {
+  const state = options?.profileSession?.snapshot();
+  if (state?.configured) {
+    const { requests, estimatedCostUsd, unpricedRequests, unknownUsageRequests } = state.budget;
+    return requests && !unpricedRequests && !unknownUsageRequests ? estimatedCostUsd : undefined;
+  }
+  return result.usage && model !== undefined ? estimateCost(result.usage, model, options?.pricing) : undefined;
 }
 
 function createCliValidationAdapter(
@@ -7398,6 +7513,19 @@ function printEvidenceCleanupResult(
   }
 }
 
+/** Classify the submitted prompt before adding any user-authorized references.
+ * A retry re-reads grants and never recycles notes that have since been disabled. */
+async function runProjectTurn(
+  loop: AgentLoop, context: AgentContext, prompt: string, settings: UsageCostOptions | undefined,
+  options: Parameters<AgentLoop["run"]>[2],
+): Promise<AgentContext> {
+  const work = async () => {
+    const reference = await settings?.projectMemory?.contextFor(prompt);
+    return loop.run(context, prompt, { ...options, ...(reference ? { userReference: reference } : {}) });
+  };
+  return settings?.profileSession ? settings.profileSession.provider.withTurn(prompt, work) : work();
+}
+
 async function runPrompt(
   loop: AgentLoop,
   context: AgentContext,
@@ -7421,7 +7549,7 @@ async function runPrompt(
   });
   await costOptions?.projectContext?.refresh();
   streaming.begin();
-  const rawResult = await loop.run(context, prompt, {
+  const rawResult = await runProjectTurn(loop, context, prompt, costOptions, {
     ...(signal === undefined ? {} : { signal }),
     ...(runOptions.mode === undefined ? {} : { mode: runOptions.mode }),
     toolAccess: runOptions.toolAccess ?? (
@@ -7476,10 +7604,8 @@ async function runPrompt(
     : typeof costOptions.model === "function"
       ? costOptions.model()
       : costOptions.model;
-  const cost =
-    result.usage && costModel !== undefined
-      ? estimateCost(result.usage, costModel, costOptions?.pricing)
-      : undefined;
+  const cost = promptCost(result, costModel, costOptions);
+  const route = costOptions?.profileSession?.snapshot();
 
   if (jsonOutput) {
     console.log(
@@ -7490,6 +7616,7 @@ async function runPrompt(
         content: lastAssistant?.content ?? "",
         usage: result.usage ?? null,
         cost: cost ?? null,
+        ...(route?.configured ? { routing: route.last } : {}),
         reviews: [...reviews],
         validations: [...outputValidations],
         changeSets: [...outputChangeSets],
@@ -8432,99 +8559,8 @@ function resolveAgentLoopBudget(config: CliConfig, args: readonly string[]): Age
   return Object.values(budget).some((value) => value !== undefined) ? budget : undefined;
 }
 
-function createProvider(
-  config: CliConfig = {},
-  selection: ModelSelectionResult,
-  onSelectionChange?: (selection: ModelSelectionResult) => void,
-  speedMode = new ModelSpeedModeController(),
-): ModelProvider {
-  const createConcreteProvider = (providerSelection: ModelSelection): ModelProvider =>
-    new SpeedModeModelProvider(
-      createConcreteModelProvider(config, providerSelection),
-      speedMode,
-    );
-
-  if (!selection.metadata.fallback.enabled) {
-    return createConcreteProvider(selection.selection);
-  }
-
-  return new FallbackModelProvider({
-    config: config as unknown as { readonly [key: string]: unknown },
-    initial: selection,
-    createProvider: createConcreteProvider,
-    onSelectionChange,
-  });
-}
-
 function createConcreteModelProvider(config: CliConfig, selection: ModelSelection): ModelProvider {
-  const providerId = selection.provider;
-  const providerConfig = config.providers?.[providerId as keyof NonNullable<CliConfig["providers"]>];
-  const model = selection.model ?? providerConfig?.model ?? resolveModel(config);
-  const baseUrl = firstNonEmpty(
-    process.env[`DEV_AGENT_${providerId.toUpperCase()}_BASE_URL`],
-    process.env[`${providerId.toUpperCase()}_BASE_URL`],
-    providerConfig?.baseUrl,
-    config.baseUrls?.[providerId as keyof NonNullable<CliConfig["baseUrls"]>],
-  );
-  const apiKey = firstNonEmpty(
-    process.env[`${providerId.toUpperCase()}_API_KEY`],
-    process.env[`DEV_AGENT_${providerId.toUpperCase()}_API_KEY`],
-    providerConfig?.apiKey,
-    config.apiKeys?.[providerId as keyof NonNullable<CliConfig["apiKeys"]>],
-  );
-
-  if (providerId === "ollama") {
-    return createOllamaProvider({
-      model: model ?? "qwen3:4b-instruct",
-      ...(baseUrl ? { baseUrl } : {}),
-    });
-  }
-
-  if (providerId === "openai") {
-    if (!apiKey) {
-      throw new Error("OPENAI_API_KEY is required for the openai provider");
-    }
-    return createOpenAIProvider({
-      model: model ?? "gpt-4o-mini",
-      apiKey,
-      ...(baseUrl ? { baseUrl } : {}),
-    });
-  }
-
-  if (providerId === "anthropic") {
-    if (!apiKey) {
-      throw new Error("ANTHROPIC_API_KEY is required for the anthropic provider");
-    }
-    return createAnthropicProvider({
-      model: model ?? "claude-sonnet-4-20250514",
-      apiKey,
-      ...(baseUrl ? { baseUrl } : {}),
-    });
-  }
-
-  if (providerId === "gemini") {
-    if (!apiKey) {
-      throw new Error("GEMINI_API_KEY is required for the gemini provider");
-    }
-    return createGeminiProvider({
-      model: model ?? "gemini-2.0-flash",
-      apiKey,
-      ...(baseUrl ? { baseUrl } : {}),
-    });
-  }
-
-  throw new Error(
-    `Unsupported model provider '${providerId}'. Phase 1 supports ollama, openai, anthropic, and gemini.`
-  );
-}
-
-function firstNonEmpty(...values: readonly unknown[]): string | undefined {
-  for (const value of values) {
-    if (typeof value === "string" && value.trim() !== "") {
-      return value.trim();
-    }
-  }
-  return undefined;
+  return createConfiguredProvider(selection, config, resolveModel(config));
 }
 
 function readString(input: unknown, key: string): string {

@@ -4,6 +4,10 @@ import { basename, join } from "node:path";
 
 import {
   AgentLoop,
+  ProjectMemoryStore,
+  projectEvaluationReader,
+  projectMemoryFilePath,
+  addUsage,
   AgentHookRegistry,
   AgentRunTrace,
   AgentToolRegistry,
@@ -43,11 +47,14 @@ import {
   type ExecutorMode,
 } from "@dev-agent/executor";
 import {
-  createAnthropicProvider,
-  createGeminiProvider,
-  createOllamaProvider,
-  createOpenAIProvider,
+  createConfiguredProvider,
+  type ProviderConnectionConfig,
   estimateCost as estimateUsageCost,
+  ProfileSession,
+  resolveModelSelection,
+  type ModelSelection,
+  type ModelSpeedMode,
+  type CliConfigLike,
   type ChatUsage,
   type PriceTable,
   type ModelProvider,
@@ -87,6 +94,9 @@ import {
   selectLatestDesktopAutoFixTarget,
   type DesktopAutoFixTarget,
 } from "./autofix.js";
+
+import { analyzeIssue, localIssuePlanner } from "./issue-analysis.js";
+import { guideIssuePlan, type IssuePlanContext } from "./github-issue.js";
 
 const MCP_HEALTH_PING_TIMEOUT_MS = 2_500;
 
@@ -131,7 +141,19 @@ export interface ApprovalPrompt {
 
 export type ApprovalRequester = (prompt: ApprovalPrompt) => Promise<"allow" | "deny">;
 
+interface DesktopRunOptions {
+  readonly signal?: AbortSignal;
+  readonly requestApproval?: ApprovalRequester;
+  readonly runId?: string;
+  readonly mode?: "normal" | "plan";
+  readonly issue?: IssuePlanContext;
+}
+
 export interface ChatSessionOptions {
+  /** Managed task worktrees share their parent project's approved notes. */
+  readonly projectMemory?: ProjectMemoryStore;
+  /** Evaluation reports are scoped to the parent project even when edits happen in a managed worktree. */
+  readonly projectRoot?: string;
   readonly sessionId?: string;
   readonly workingDirectory?: string;
   readonly systemPrompt?: string;
@@ -151,6 +173,9 @@ export interface ChatSessionOptions {
 export class ChatSession {
   readonly executorMode: ExecutorMode;
   private readonly model: ModelProvider;
+  private readonly routing: ProfileSession;
+  private readonly projectMemory: ProjectMemoryStore;
+  private recalledIds: readonly string[] = [];
   private readonly executor: Executor;
   private readonly validation: ValidationAdapter;
   private readonly tools: AgentToolRegistry;
@@ -181,11 +206,19 @@ export class ChatSession {
   private readonly sessionId: string;
 
   constructor(options: ChatSessionOptions = {}) {
-    const config = loadConfigFile();
+    const config = loadDesktopConfig();
     const validationPolicy = options.validationPolicy === undefined
       ? resolveValidationPolicy(config)
       : parseValidationPolicy(options.validationPolicy);
-    this.model = createProvider();
+    const initial = resolveModelSelection({ config, env: process.env });
+    this.workingDirectory = options.workingDirectory ?? process.cwd();
+    this.routing = new ProfileSession({
+      config, initial, create: selection => createDesktopProvider(selection, config),
+      readEvaluations: projectEvaluationReader(options.projectRoot ?? this.workingDirectory),
+      pinned: ["DEV_AGENT_MODEL", "DEV_AGENT_MODEL_PROVIDER", "DEV_AGENT_MODEL_ALIAS", "DEV_AGENT_MODEL_PROFILE"]
+        .some(name => !!process.env[name]?.trim()),
+    });
+    this.model = this.routing.provider;
     this.validationPolicy = validationPolicy;
     const rustBinaryPath = options.rustBinaryPath ?? process.env.DEV_AGENT_RUST_BINARY;
     this.executor = createExecutor({ rustBinaryPath });
@@ -216,7 +249,9 @@ export class ChatSession {
       options.memoryFilePath ?? process.env.DEV_AGENT_MEMORY_FILE ?? defaultMemoryPath(sessionId);
     this.sessionId = sessionId;
     this.memory = new FileMemory({ filePath: memoryFile, sessionId });
-    this.workingDirectory = options.workingDirectory ?? process.cwd();
+    this.projectMemory = options.projectMemory ?? new ProjectMemoryStore({
+      filePath: projectMemoryFilePath(this.workingDirectory), projectRoot: this.workingDirectory,
+    });
     this.systemPrompt =
       options.systemPrompt ?? composePrompt(DEFAULT_DESKTOP_PROMPT_MODULES);
     this.maxTurns = options.maxTurns ?? 12;
@@ -239,15 +274,31 @@ export class ChatSession {
     });
   }
 
+  routingSnapshot() {
+    return { ...this.routing.snapshot(), recalledIds: this.recalledIds };
+  }
+
+  setRoutingMode(mode: ModelSpeedMode | "auto"): boolean {
+    return this.routing.setMode(mode);
+  }
+
+  setUseEvaluations(enabled: boolean): boolean {
+    return this.routing.setUseEvaluations(enabled);
+  }
+
+  previewRouting(prompt: string) {
+    return this.routing.preview(prompt);
+  }
+
   async run(
-    message: string,
-    emit: (event: StreamEvent) => void,
-    options: {
-      readonly signal?: AbortSignal;
-      readonly requestApproval?: ApprovalRequester;
-      readonly runId?: string;
-      readonly mode?: "normal" | "plan";
-    } = {}
+    message: string, emit: (event: StreamEvent) => void, options: DesktopRunOptions = {},
+  ): Promise<void> {
+    this.recalledIds = [];
+    return this.routing.provider.withTurn(message, () => this.runTurn(message, emit, options));
+  }
+
+  private async runTurn(
+    message: string, emit: (event: StreamEvent) => void, options: DesktopRunOptions,
   ): Promise<void> {
     await this.restorePersistedChangeSets();
     let turns = this.context.state.turns;
@@ -258,8 +309,21 @@ export class ChatSession {
 
     try {
       await this.ensureMcpTools(options.signal);
+      const issue = options.mode === "plan" ? options.issue : undefined;
+      const reference = issue?.analyze
+        ? await analyzeIssue(this.model, issue.reference, options.signal, async usage => {
+          await this.memory.recordUsage(usage);
+          this.context = { ...this.context, usage: addUsage(this.context.usage, usage) };
+          this.emitUsage(emit, usage);
+        }) : issue?.reference;
+      const notes = await this.projectMemory.contextSnapshot(message);
+      this.recalledIds = notes.ids;
+      const userReference = [notes.text, reference && issue ? guideIssuePlan(reference, issue.fileHints) : ""]
+        .filter(Boolean).join("\n\n");
       const result = await loop.run(this.context, message, {
         signal: options.signal,
+        userReference: userReference || undefined,
+        stopAfterPlanReview: !!issue,
         mode: options.mode ?? "normal",
         ...(options.runId === undefined ? {} : { runId: options.runId }),
       });
@@ -313,12 +377,27 @@ export class ChatSession {
     }
   }
 
+  private emitUsage(emit: (event: StreamEvent) => void, usage: ChatUsage): void {
+    const cost = estimateUsageCost(usage, this.model.model, this.pricing);
+    emit({
+      type: "usage",
+      data: {
+        promptTokens: usage.promptTokens,
+        completionTokens: usage.completionTokens,
+        totalTokens: usage.totalTokens,
+        ...(cost === undefined ? {} : { cost }),
+      },
+    });
+  }
+
   private createLoop(
     emit: (event: StreamEvent) => void,
     options: {
       readonly signal?: AbortSignal;
       readonly requestApproval?: ApprovalRequester;
       readonly runId?: string;
+      readonly mode?: "normal" | "plan";
+      readonly issue?: IssuePlanContext;
     },
     onTurn?: (turn: number) => void,
   ): AgentLoop {
@@ -328,8 +407,10 @@ export class ChatSession {
       this.compiledApproval,
       this.filesystem
     );
+    const planningIssue = options.mode === "plan" && options.issue !== undefined;
     return new AgentLoop({
-      model: this.model,
+      model: planningIssue ? localIssuePlanner(this.model) : this.model,
+      maxRepeatedToolFailures: planningIssue ? 2 : undefined,
       tools: this.tools,
       hooks: this.hooks,
       toolSandboxProfile: isSandboxExecutor(this.executor)
@@ -369,18 +450,7 @@ export class ChatSession {
         }),
       onToolResult: (result) =>
         emit({ type: "tool-result", data: { name: result.name, output: result.output } }),
-      onUsage: (usage) => {
-        const cost = estimateUsageCost(usage, this.model.model, this.pricing);
-        emit({
-          type: "usage",
-          data: {
-            promptTokens: usage.promptTokens,
-            completionTokens: usage.completionTokens,
-            totalTokens: usage.totalTokens,
-            ...(cost === undefined ? {} : { cost }),
-          },
-        });
-      },
+      onUsage: (usage) => this.emitUsage(emit, usage),
       approval,
       onApproval: (request, outcome) =>
         emit({
@@ -914,9 +984,13 @@ export class ChatSession {
     });
   }
 
-  /** Prices a usage total with this session's model and shared price table. */
+  /** Mixed-model totals can only be priced when the ledger covers all usage. */
   estimateCost(usage: ChatUsage): number | undefined {
-    return estimateUsageCost(usage, this.model.model, this.pricing);
+    const state = this.routing.snapshot();
+    if (!state.configured) return estimateUsageCost(usage, this.model.model, this.pricing);
+    const { tokens, unknownUsageRequests, unpricedRequests, estimatedCostUsd } = state.budget;
+    if (!tokens || usage.totalTokens !== tokens || unknownUsageRequests || unpricedRequests) return undefined;
+    return estimatedCostUsd;
   }
 }
 
@@ -1131,7 +1205,7 @@ function reviewAction(request: ApprovalRequest): string {
   return "write";
 }
 
-interface DesktopConfigFile extends ValidationPolicySettings {
+interface DesktopConfigFile extends ValidationPolicySettings, CliConfigLike, ProviderConnectionConfig {
   readonly approvalMode?: DesktopApprovalMode;
   readonly approval?: { readonly allow?: readonly string[]; readonly deny?: readonly string[] };
   readonly pricing?: PriceTable;
@@ -1227,29 +1301,20 @@ function readMcpArguments(
   return value as Record<string, string | number | boolean>;
 }
 
-/** Reads the shared sections of ~/.dev-agent/config.json. */
+/** Reads the shared sections of ~/.dev-agent/config.json or a file explicitly chosen in the evaluation CLI. */
 const MAX_CONFIG_FILE_BYTES = 1024 * 1024;
 
-function loadConfigFile(): DesktopConfigFile {
-  let raw: string;
-  try {
-    const path = join(homedir(), ".dev-agent", "config.json");
-    if (statSync(path).size > MAX_CONFIG_FILE_BYTES) {
-      return {};
-    }
-    raw = readFileSync(path, "utf8");
-  } catch {
-    return {};
-  }
-
+export function loadDesktopConfig(explicitPath?: string): DesktopConfigFile {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(raw);
+    const path = explicitPath ?? join(homedir(), ".dev-agent", "config.json");
+    const info = statSync(path);
+    if (!info.isFile() || info.size > MAX_CONFIG_FILE_BYTES) throw new Error("Invalid model configuration file");
+    parsed = JSON.parse(readFileSync(path, "utf8"));
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new Error("Invalid model configuration");
   } catch {
-    // A malformed config just means no extra rules, matching the old behavior.
-    return {};
-  }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    // Never fall through to a different provider on an explicitly requested but unreadable configuration.
+    if (explicitPath !== undefined) throw new Error("Invalid model configuration file");
     return {};
   }
   // Validation policy fields are normalized and allowlisted. Errors here are
@@ -1260,46 +1325,6 @@ function loadConfigFile(): DesktopConfigFile {
   } as DesktopConfigFile;
 }
 
-function createProvider(): ModelProvider {
-  const providerId = process.env.DEV_AGENT_MODEL_PROVIDER ?? "ollama";
-  const model = process.env.DEV_AGENT_MODEL;
-
-  if (providerId === "ollama") {
-    return createOllamaProvider({
-      model: model ?? "qwen3:4b-instruct",
-      baseUrl: process.env.OLLAMA_BASE_URL,
-    });
-  }
-
-  if (providerId === "openai") {
-    const apiKey = process.env.OPENAI_API_KEY ?? process.env.DEV_AGENT_OPENAI_API_KEY;
-    if (!apiKey) {
-      throw new Error("OPENAI_API_KEY is required when DEV_AGENT_MODEL_PROVIDER=openai");
-    }
-    return createOpenAIProvider({ model: model ?? "gpt-4o-mini", apiKey, baseUrl: process.env.OPENAI_BASE_URL });
-  }
-
-  if (providerId === "anthropic") {
-    const apiKey = process.env.ANTHROPIC_API_KEY ?? process.env.DEV_AGENT_ANTHROPIC_API_KEY;
-    if (!apiKey) {
-      throw new Error("ANTHROPIC_API_KEY is required when DEV_AGENT_MODEL_PROVIDER=anthropic");
-    }
-    return createAnthropicProvider({
-      model: model ?? "claude-sonnet-4-20250514",
-      apiKey,
-      baseUrl: process.env.ANTHROPIC_BASE_URL,
-    });
-  }
-
-  if (providerId === "gemini") {
-    const apiKey = process.env.GEMINI_API_KEY ?? process.env.DEV_AGENT_GEMINI_API_KEY;
-    if (!apiKey) {
-      throw new Error("GEMINI_API_KEY is required when DEV_AGENT_MODEL_PROVIDER=gemini");
-    }
-    return createGeminiProvider({ model: model ?? "gemini-2.0-flash", apiKey, baseUrl: process.env.GEMINI_BASE_URL });
-  }
-
-  throw new Error(
-    `Unsupported model provider '${providerId}'. Supports ollama, openai, anthropic, and gemini.`
-  );
+export function createDesktopProvider(selection: ModelSelection, config: DesktopConfigFile): ModelProvider {
+  return createConfiguredProvider(selection, config);
 }

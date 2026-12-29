@@ -4,6 +4,8 @@ import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { lstat, mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { normalizeGitHubIssueTarget } from "./github-issue.js";
+import { normalizeRepairLineage, type RepairLineage } from "./github-repair-lineage.js";
 
 const maxStateBytes = 1024 * 1024;
 const maxGitOutputBytes = 1024 * 1024;
@@ -16,6 +18,7 @@ export type TaskWorkspaceState = "ready" | "dirty" | "running" | "merged" | "cle
 
 export interface TaskWorkspaceSummary {
   readonly sessionId: string;
+  readonly issueUrl?: string;
   readonly branch: string;
   readonly baseBranch: string;
   readonly directory: string;
@@ -72,6 +75,8 @@ export class TaskWorkspaceError extends Error {
 
 interface WorkspaceRecord {
   readonly sessionId: string;
+  readonly issueUrl?: string;
+  readonly repairLineage?: RepairLineage;
   readonly repositoryRoot: string;
   readonly path: string;
   readonly branch: string;
@@ -176,6 +181,10 @@ function parseStatus(output: string): Map<string, string> {
   return changed;
 }
 
+function canonicalIssueUrl(value: unknown): value is string {
+  return typeof value === "string" && normalizeGitHubIssueTarget(value)?.url === value;
+}
+
 function safeRecord(value: unknown): value is WorkspaceRecord {
   if (!value || typeof value !== "object") return false;
   const record = value as Partial<WorkspaceRecord>;
@@ -242,12 +251,74 @@ export class DesktopTaskWorkspaceManager {
     return this.requireWorktree(record);
   }
 
+  isIssueTask(sessionId: string, issueUrl: string): boolean {
+    const record = this.records.get(sessionId);
+    return !!record && !record.cleanedAt && record.issueUrl === issueUrl;
+  }
+
   isCleanedSession(sessionId: string): boolean {
     return Boolean(this.records.get(sessionId)?.cleanedAt);
   }
 
   isTaskSession(sessionId: string): boolean {
     return this.records.has(sessionId);
+  }
+
+  /** Recheck the live worktree before using a saved PR target or showing a verdict. */
+  async repairLineageFor(sessionId: string): Promise<RepairLineage | undefined> {
+    const record = this.records.get(sessionId);
+    if (!record?.repairLineage || record.cleanedAt) return undefined;
+    try {
+      await this.requireRepairWorktree(record);
+      return this.records.get(sessionId)?.repairLineage;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private async requireRepairWorktree(record: WorkspaceRecord): Promise<void> {
+    const worktree = await this.requireWorktree(record);
+    const gitDirectory = async (cwd: string) => realpath(resolve(cwd, await runGit(["rev-parse", "--git-common-dir"], cwd)));
+    const [projectGit, taskGit] = await Promise.all([gitDirectory(record.repositoryRoot), gitDirectory(worktree)]);
+    if (projectGit !== taskGit) {
+      throw new TaskWorkspaceError("The repair worktree belongs to a different repository.", 409, "workspace-repository-mismatch");
+    }
+  }
+
+  /** Reject late network responses if the task was removed or a newer check won the race. */
+  async saveRepairLineage(next: RepairLineage, previous?: RepairLineage): Promise<void> {
+    await this.withMutation(async () => {
+      await this.ensureRepository();
+      const record = this.requireRecord(next.sessionId);
+      const repairLineage = normalizeRepairLineage(next, record);
+      if (!repairLineage || record.repairLineage !== previous) {
+        throw new TaskWorkspaceError("The CI repair task changed.", 409, "repair-task-changed");
+      }
+      await this.requireRepairWorktree(record);
+      await this.replaceGitHubLinks({ ...record, repairLineage });
+    });
+  }
+
+  async clearGitHubLinks(sessionId: string): Promise<boolean> {
+    const existing = this.records.get(sessionId);
+    if (!existing?.repairLineage && !existing?.issueUrl) return false;
+    return this.withMutation(async () => {
+      await this.ensureRepository();
+      const record = this.records.get(sessionId);
+      if (!record?.repairLineage && !record?.issueUrl) return false;
+      await this.replaceGitHubLinks({ ...record, issueUrl: undefined, repairLineage: undefined });
+      return true;
+    });
+  }
+
+  private async replaceGitHubLinks(updated: WorkspaceRecord): Promise<void> {
+    try {
+      await this.writeState(updated);
+    } catch (error) {
+      if (error instanceof TaskWorkspaceError) throw error;
+      throw new TaskWorkspaceError("GitHub task metadata could not be saved.", 500, "workspace-state-failed");
+    }
+    this.records.set(updated.sessionId, updated);
   }
 
   async list(runningSessionIds: ReadonlySet<string> = new Set()): Promise<{
@@ -273,8 +344,11 @@ export class DesktopTaskWorkspaceManager {
     return runGit(["rev-parse", "HEAD^{commit}"], repositoryRoot);
   }
 
-  async create(expectedBaseCommit?: string): Promise<TaskWorkspaceSummary> {
+  async create(expectedBaseCommit?: string, issueUrl?: string): Promise<TaskWorkspaceSummary> {
     return this.withMutation(async () => {
+      if (issueUrl !== undefined && !canonicalIssueUrl(issueUrl)) {
+        throw new TaskWorkspaceError("A canonical GitHub issue URL is required.", 400, "invalid-issue-url");
+      }
       const repositoryRoot = await this.ensureRepository();
       const existing = [...this.records.values()].filter((record) => record.repositoryRoot === repositoryRoot && !record.cleanedAt);
       if (existing.length >= maxTaskWorkspaces) {
@@ -306,6 +380,7 @@ export class DesktopTaskWorkspaceManager {
 
       const record: WorkspaceRecord = {
         sessionId,
+        ...(issueUrl ? { issueUrl } : {}),
         repositoryRoot,
         path,
         branch,
@@ -518,6 +593,8 @@ export class DesktopTaskWorkspaceManager {
       }
       this.records.set(sessionId, {
         ...record,
+        issueUrl: undefined,
+        repairLineage: undefined,
         ...(merged ? { mergedAt: record.mergedAt ?? new Date().toISOString() } : {}),
         cleanedAt: new Date().toISOString(),
       });
@@ -527,18 +604,22 @@ export class DesktopTaskWorkspaceManager {
   }
 
   private async summary(record: WorkspaceRecord, running: boolean): Promise<TaskWorkspaceSummary> {
+    const identity = {
+      sessionId: record.sessionId,
+      branch: record.branch,
+      baseBranch: record.baseBranch,
+      directory: displayPath(record.path),
+      createdAt: record.createdAt,
+      ...(record.issueUrl ? { issueUrl: record.issueUrl } : {}),
+    };
     if (record.cleanedAt) {
       return {
-        sessionId: record.sessionId,
-        branch: record.branch,
-        baseBranch: record.baseBranch,
-        directory: displayPath(record.path),
+        ...identity,
         state: "cleaned",
         changedFiles: 0,
         ignoredPaths: 0,
         dirty: false,
         merged: await this.isTaskBranchMerged(record),
-        createdAt: record.createdAt,
       };
     }
     try {
@@ -552,29 +633,21 @@ export class DesktopTaskWorkspaceManager {
       const changedFiles = status.size - ignoredPaths;
       const state: TaskWorkspaceState = running ? "running" : changedFiles > 0 ? "dirty" : merged ? "merged" : "ready";
       return {
-        sessionId: record.sessionId,
-        branch: record.branch,
-        baseBranch: record.baseBranch,
-        directory: displayPath(record.path),
+        ...identity,
         state,
         changedFiles,
         ignoredPaths,
         dirty: changedFiles > 0,
         merged,
-        createdAt: record.createdAt,
       };
     } catch {
       return {
-        sessionId: record.sessionId,
-        branch: record.branch,
-        baseBranch: record.baseBranch,
-        directory: displayPath(record.path),
+        ...identity,
         state: "missing",
         changedFiles: 0,
         ignoredPaths: 0,
         dirty: false,
         merged: Boolean(record.mergedAt),
-        createdAt: record.createdAt,
       };
     }
   }
@@ -675,15 +748,22 @@ export class DesktopTaskWorkspaceManager {
         if (!safeRecord(candidate)) continue;
         if (!inside(this.worktreeDirectory, resolve(candidate.path))) continue;
         if (!canonicalTaskWorktreePath(this.worktreeDirectory, candidate.path, candidate.sessionId)) continue;
-        this.records.set(candidate.sessionId, candidate);
+        const { issueUrl, repairLineage, ...record } = candidate;
+        const lineage = record.cleanedAt ? undefined : normalizeRepairLineage(repairLineage, record);
+        this.records.set(record.sessionId, {
+          ...record,
+          ...(!record.cleanedAt && canonicalIssueUrl(issueUrl) ? { issueUrl } : {}),
+          ...(lineage ? { repairLineage: lineage } : {}),
+        });
       }
     } catch {
       // Missing or corrupt local workspace metadata does not prevent ordinary chats.
     }
   }
 
-  private async writeState(): Promise<void> {
-    const workspaces = [...this.records.values()];
+  private async writeState(replacement?: WorkspaceRecord): Promise<void> {
+    const workspaces = [...this.records.values()].map((record) =>
+      replacement?.sessionId === record.sessionId ? replacement : record);
     const serialized = JSON.stringify({ version: 1, workspaces });
     if (Buffer.byteLength(serialized, "utf8") > maxStateBytes) {
       throw new TaskWorkspaceError("Task workspace metadata exceeded its storage limit.", 413, "workspace-state-too-large");

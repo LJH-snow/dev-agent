@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { supportsAnthropicAdaptiveEffort } from "./anthropic.js";
 import { supportsGeminiThinkingLevel } from "./gemini.js";
 import { supportsOpenAIReasoningEffort } from "./openai.js";
@@ -14,13 +15,18 @@ export type ModelSpeedMode = "fast" | "balanced" | "deep";
 /** Mutable, session-local mode shared by a provider and its configured fallbacks. */
 export class ModelSpeedModeController {
   private value: ModelSpeedMode = "balanced";
+  private readonly pinned = new AsyncLocalStorage<ModelSpeedMode>();
 
   get mode(): ModelSpeedMode {
-    return this.value;
+    return this.pinned.getStore() ?? this.value;
   }
 
   setMode(mode: ModelSpeedMode): void {
     this.value = mode;
+  }
+
+  withMode<T>(mode: ModelSpeedMode, work: () => T): T {
+    return this.pinned.run(mode, work);
   }
 }
 

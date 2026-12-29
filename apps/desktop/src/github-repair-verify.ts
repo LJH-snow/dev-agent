@@ -1,6 +1,14 @@
-import type { CiDiagnosisSnapshot } from "./github-ci-diagnosis.js";
+import { createHash } from "node:crypto";
+import { hasUsableCheckIdentity, type CiDiagnosisSnapshot } from "./github-ci-diagnosis.js";
 
 export type RepairVerificationState = "passed" | "failed" | "pending" | "unknown";
+
+export interface RepairChecks {
+  readonly headSha: string;
+  readonly stale: boolean;
+  readonly checksIncomplete?: true;
+  readonly checks: readonly Pick<CiDiagnosisSnapshot["checks"][number], "workflow" | "name" | "state">[];
+}
 
 export interface RepairVerificationRow {
   readonly key: string;
@@ -28,11 +36,19 @@ function clean(value: unknown, limit: number): string {
   return typeof value === "string" ? value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/gu, " ").slice(0, limit) : "";
 }
 
-function checkKey(workflow: unknown, name: unknown): string {
-  return `${clean(workflow, 160).trim().toLowerCase()}/${clean(name, 160).trim().toLowerCase()}`;
+function keyPart(value: unknown): string {
+  return clean(value, 160).trim().toLowerCase().replaceAll("%", "%25").replaceAll("/", "%2F");
 }
 
-function failedCount(snapshot: CiDiagnosisSnapshot): number {
+function checkKey(workflow: unknown, name: unknown): string {
+  // Keep ordinary workflow/name keys stable. A digest contains no separator
+  // and keeps long keys distinct without clipping their suffixes.
+  const key = `${keyPart(workflow)}/${keyPart(name)}`;
+  if (key.length <= KEY_LIMIT) return key;
+  return `sha256:${createHash("sha256").update(key, "utf16le").digest("hex")}`;
+}
+
+function failedCount(snapshot: RepairChecks): number {
   return snapshot.checks.filter((check) => check.state === "failed").length;
 }
 
@@ -41,13 +57,11 @@ function failedCount(snapshot: CiDiagnosisSnapshot): number {
  * diagnosis bound to the repaired head; `after` is a fresh read-only diagnosis
  * of the PR's current head. Stale or check-less evidence stays inconclusive.
  */
-export function compareCiDiagnosis(before: CiDiagnosisSnapshot, after: CiDiagnosisSnapshot): RepairVerification {
+export function compareCiDiagnosis(before: RepairChecks, after: RepairChecks): RepairVerification {
   const beforeByKey = new Map<string, RepairVerificationState>();
-  const beforeRowsByKey = new Map<string, { workflow: string; name: string }>();
   for (const check of before.checks.slice(0, ROWS_LIMIT)) {
     const key = checkKey(check.workflow, check.name);
     beforeByKey.set(key, check.state);
-    beforeRowsByKey.set(key, { workflow: clean(check.workflow, 160), name: clean(check.name, 160) });
   }
   const rows: RepairVerificationRow[] = [];
   const afterByKey = new Map<string, RepairVerificationState>();
@@ -86,7 +100,11 @@ export function compareCiDiagnosis(before: CiDiagnosisSnapshot, after: CiDiagnos
   const newFailures = [...afterByKey.entries()]
     .filter(([key, state]) => state === "failed" && !beforeFailedKeys.has(key)).length;
   let verdict: RepairVerification["verdict"];
-  if (after.stale || beforeFailedKeys.size === 0) verdict = "inconclusive";
+  // A duplicate would silently overwrite a previous result in a Map.
+  if (before.stale || after.stale || beforeFailedKeys.size === 0
+    || before.checksIncomplete || after.checksIncomplete
+    || beforeByKey.size !== before.checks.length || afterByKey.size !== after.checks.length
+    || !before.checks.every(hasUsableCheckIdentity) || !after.checks.every(hasUsableCheckIdentity)) verdict = "inconclusive";
   else if (stillFailing > 0) verdict = resolved > 0 ? "improved" : "unresolved";
   else if (unknownOutcome > 0) verdict = "inconclusive";
   else if (newFailures > 0) verdict = "unresolved";

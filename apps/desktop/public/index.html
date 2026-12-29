@@ -211,6 +211,7 @@
     }
   </style>
   <link rel="stylesheet" href="/public/styles.css" />
+  <link rel="stylesheet" href="/public/run-workspace.css" />
 </head>
 <body>
   <div class="app-shell">
@@ -352,6 +353,16 @@
               <h1 data-i18n="conversation.agentRun">Agent run</h1>
             </div>
           </div>
+          <nav class="runs-launchers" aria-label="Project tools" data-i18n-aria-label="runs.tools">
+            <button type="button" id="team-board-open" aria-controls="runs-dialog" aria-haspopup="dialog">
+              <svg aria-hidden="true" viewBox="0 0 20 20"><rect x="2" y="2" width="6" height="5" rx="1"/><rect x="2" y="13" width="6" height="5" rx="1"/><rect x="13" y="7.5" width="5" height="5" rx="1"/><path d="M8 4.5h2.5v11H8m2.5-5.5H13"/></svg>
+              <span data-i18n="runs.team">Team board</span>
+            </button>
+            <button type="button" id="coding-evals-open" aria-controls="runs-dialog" aria-haspopup="dialog">
+              <svg aria-hidden="true" viewBox="0 0 20 20"><path d="M2 17.5h16M4 14v-4m6 4V6m6 8V2"/></svg>
+              <span data-i18n="runs.evals">Code evals</span>
+            </button>
+          </nav>
           <div class="conversation-meta">
             <div class="conversation-session-context">
               <span class="conversation-session-label" data-i18n="session.active">Active session</span>
@@ -474,6 +485,112 @@
             <span class="sr-only" data-i18n="inspector.hide">Hide runtime inspector</span>
           </button>
         </div>
+        <div class="project-controls">
+          <details id="memory-panel">
+            <summary>
+              <svg aria-hidden="true" viewBox="0 0 20 20"><path d="M4 3h12v14l-6-4-6 4zM7 7h6"/></svg>
+              <span data-i18n="memory.title">Project memory</span>
+              <span id="memory-count" class="project-summary"></span>
+            </summary>
+            <div class="project-fields">
+              <p data-i18n="memory.note">Shared across this project. Allowed entries may be included in model requests.</p>
+              <div class="project-inline">
+                <input id="memory-search" type="search" maxlength="120" autocomplete="off" spellcheck="false"
+                  aria-label="Search project memory" data-i18n-aria-label="memory.search"
+                  placeholder="Search project memory" data-i18n-placeholder="memory.search" />
+                <button id="memory-refresh" type="button" data-i18n="action.refresh">Refresh</button>
+              </div>
+              <p id="memory-empty"></p>
+              <ul id="memory-list" class="project-list" aria-label="Saved memories" data-i18n-aria-label="memory.saved"></ul>
+              <form id="memory-form">
+                <textarea id="memory-content" maxlength="2000" rows="2" required autocomplete="off"
+                  aria-label="New project memory" data-i18n-aria-label="memory.addLabel"
+                  data-i18n-placeholder="memory.placeholder" placeholder="Add a convention or decision…"></textarea>
+                <div class="project-inline">
+                  <label><input id="memory-recall" type="checkbox" autocomplete="off" /><span data-i18n="memory.allow">Allow recall</span></label>
+                  <button id="memory-add" class="project-primary" type="submit" data-i18n="memory.add" disabled>Save</button>
+                </div>
+              </form>
+              <button id="memory-suggest" type="button" data-i18n="memory.suggest">Find suggestions in project</button>
+              <p id="memory-status" role="status" aria-live="polite"></p>
+              <div id="memory-suggestions" hidden>
+                <div class="project-inline">
+                  <strong data-i18n="memory.review">Review suggestions</strong>
+                  <button type="button" id="memory-dismiss" data-i18n="memory.dismiss">Dismiss</button>
+                </div>
+                <ul id="memory-suggestions-list" class="project-list" aria-label="Suggestions" data-i18n-aria-label="memory.review"></ul>
+              </div>
+            </div>
+          </details>
+          <details id="routing-panel">
+            <summary>
+              <svg aria-hidden="true" viewBox="0 0 20 20"><path d="M4 4v8a4 4 0 0 0 4 4h7m-11-5 7-7h5m-3 9 3 3-3 3m0-18 3 3-3 3"/></svg>
+              <span data-i18n="routing.title">Model routing</span>
+              <span id="routing-current" class="project-summary"></span>
+            </summary>
+            <div class="project-fields">
+              <div class="project-inline">
+                <select id="routing-mode" aria-label="Model selection" data-i18n-aria-label="routing.mode" disabled>
+                  <option value="auto" id="routing-auto" data-i18n="routing.auto">Auto</option>
+                  <option value="fast" id="routing-fast" data-i18n="routing.fast">Fast</option>
+                  <option value="balanced" id="routing-balanced" data-i18n="routing.balanced">Balanced</option>
+                  <option value="deep" id="routing-deep" data-i18n="routing.deep">Deep</option>
+                </select>
+                <button type="button" id="routing-preview" data-i18n="routing.preview" data-i18n-title="routing.previewHint"
+                  title="Type a draft to preview the model and cost locally." disabled>Preview draft</button>
+                <button type="button" id="routing-refresh" data-i18n="action.refresh">Refresh</button>
+              </div>
+              <p id="routing-config"></p>
+              <p id="routing-task-tiers"></p>
+              <div id="routing-eval-control" class="project-inline" hidden>
+                <label>
+                  <input type="checkbox" id="routing-use-evaluations" autocomplete="off" aria-describedby="routing-eval-hint" disabled>
+                  <span data-i18n="routing.eval.toggle">Use coding evaluations</span>
+                </label>
+                <p id="routing-eval-hint"></p>
+              </div>
+              <p id="routing-status" role="status" aria-live="polite"></p>
+              <div id="routing-facts" hidden>
+                <div class="project-inline">
+                  <strong id="routing-choice-title" aria-live="polite">Latest choice</strong>
+                  <button type="button" id="routing-preview-close" data-i18n="routing.previewClose" hidden>Back to latest</button>
+                </div>
+                <div id="routing-last" dir="auto"></div>
+                <p id="routing-reason"></p>
+                <p id="routing-preview-cost"></p>
+                <div id="routing-evidence" hidden></div>
+                <p id="routing-recalled"></p>
+                <strong data-i18n="routing.session">Session usage</strong>
+                <div id="routing-usage"></div>
+              </div>
+              <div id="routing-options" hidden>
+                <strong data-i18n="routing.models">Candidates and recent results</strong>
+                <ul id="routing-candidates" class="project-list" aria-label="Model candidates" data-i18n-aria-label="routing.models"></ul>
+              </div>
+            </div>
+          </details>
+        </div>
+        <section id="issue-panel" class="desktop-status-panel" aria-labelledby="issue-heading">
+          <div class="desktop-status-title" id="issue-heading" data-i18n="issue.title">Develop from a GitHub Issue</div>
+          <form id="issue-form" class="github-pr-review-form">
+            <label class="github-pr-review-target">
+              <span class="sr-only" data-i18n="issue.url">GitHub Issue URL</span>
+              <input id="issue-url" type="url" placeholder="https://github.com/owner/repo/issues/42" autocomplete="off" spellcheck="false" required maxlength="256" />
+            </label>
+            <button type="submit" id="issue-load" data-i18n="issue.load">Preview</button>
+          </form>
+          <div id="issue-status" class="desktop-status-note" role="status"></div>
+          <div id="issue-preview" hidden>
+            <strong id="issue-title"></strong>
+            <div id="issue-head" class="desktop-status-note"></div>
+            <pre id="issue-body" dir="auto"></pre>
+            <p id="issue-truncated" data-i18n="issue.truncated" hidden>Preview truncated.</p>
+            <label class="issue-analysis"><input type="checkbox" id="issue-analysis" /><span data-i18n="issue.analysis">Analyze requirements and tests in parallel (2 extra model requests)</span></label>
+            <div class="github-pr-review-actions">
+              <button type="button" id="issue-start" data-i18n="issue.start" disabled>Start isolated plan…</button>
+            </div>
+          </div>
+        </section>
         <section id="task-workspace-panel" class="task-workspaces-panel" aria-labelledby="task-workspace-title" aria-live="polite">
           <div class="task-workspaces-header">
             <div>
@@ -495,6 +612,7 @@
             <div class="task-workspace-actions">
               <button type="button" id="task-workspace-compare" data-i18n="workspace.compare" disabled>Review diff</button>
               <button type="button" id="task-workspace-delivery" data-i18n="workspace.delivery" disabled>Download delivery report</button>
+              <button type="button" id="task-workspace-draft" data-i18n="issue.draft" hidden>Download PR draft</button>
               <button type="button" id="task-workspace-merge" data-i18n="workspace.merge" disabled>Merge task</button>
               <button type="button" id="task-workspace-cleanup" data-i18n="workspace.cleanup" disabled>Clean up</button>
             </div>
@@ -506,6 +624,7 @@
                 </div>
                 <span id="task-validation-policy" class="task-validation-policy" data-i18n="taskValidation.policy.unknown">Unknown policy</span>
               </div>
+              <div id="task-validation-baseline" class="baseline-result" role="status" hidden></div>
               <div id="task-validation-summary" class="task-validation-summary" role="status" data-i18n="taskValidation.summary.empty">No task validation has run.</div>
               <ul id="task-validation-checks" class="task-validation-checks" aria-label="Validation checks" data-i18n-aria-label="taskValidation.checks.label"></ul>
               <div class="task-validation-actions">
@@ -982,6 +1101,85 @@
       </aside>
     </div>
   </div>
+  <dialog id="runs-dialog" aria-labelledby="runs-title">
+    <div class="runs-top">
+      <div class="runs-tabs" role="group" aria-label="Project tools" data-i18n-aria-label="runs.tools">
+        <button type="button" id="runs-team" aria-pressed="true" data-i18n="runs.team">Team board</button>
+        <button type="button" id="runs-evals" aria-pressed="false" data-i18n="runs.evals">Code evals</button>
+      </div>
+      <div class="runs-actions">
+        <button type="button" id="runs-refresh" data-i18n="action.refresh">Refresh</button>
+        <button type="button" id="runs-close" aria-label="Close window" data-i18n-aria-label="runs.close">
+          <svg aria-hidden="true" viewBox="0 0 20 20"><path d="m5 5 10 10M15 5 5 15"/></svg>
+        </button>
+      </div>
+    </div>
+    <div class="runs-layout">
+      <div class="runs-rail">
+        <form id="team-form" class="runs-setup">
+          <h2 data-i18n="runs.plan">New read-only plan</h2>
+          <label for="team-prompt" data-i18n="runs.request">What should the team plan?</label>
+          <textarea id="team-prompt" rows="4" required maxlength="4000" autocomplete="off" data-i18n-placeholder="runs.example" placeholder="Describe a change and its constraints…"></textarea>
+          <label for="team-model" data-i18n="runs.model">Model</label>
+          <select id="team-model" required></select>
+          <p data-i18n="runs.planNote">Three requests. Only your brief is shared. Agents cannot run tools or change files.</p>
+          <button id="team-start" class="runs-primary" type="submit" disabled data-i18n="runs.startTeam">Start plan</button>
+        </form>
+        <form id="eval-form" class="runs-setup" hidden>
+          <h2 data-i18n="runs.compare">New evaluation</h2>
+          <div class="runs-split">
+            <label for="eval-model" data-i18n="runs.model">Model</label>
+            <select id="eval-model" required></select>
+            <label for="eval-compare" data-i18n="runs.compareTo">Compare with</label>
+            <select id="eval-compare"></select>
+            <label for="eval-attempts" data-i18n="runs.attemptsLimit">Max attempts</label>
+            <select id="eval-attempts"><option value="1">1</option><option value="2">2</option><option value="3">3</option></select>
+            <label for="eval-effort" data-i18n="runs.effort">Effort</label>
+            <select id="eval-effort" aria-describedby="eval-effort-note">
+              <option value="fast" data-i18n="runs.fast">Fast</option>
+              <option value="balanced" selected data-i18n="runs.balanced">Model default</option>
+              <option value="deep" data-i18n="runs.deep">Deep</option>
+            </select>
+          </div>
+          <p id="eval-effort-note" data-i18n="runs.effortNote">Only supported models use this setting. Model selection stays the same.</p>
+          <label class="runs-all">
+            <input type="checkbox" autocomplete="off" id="eval-extended-output" aria-describedby="eval-limit">
+            <span data-i18n="runs.extendedOutput">Allow longer answers for this run</span>
+          </label>
+          <p id="eval-limit" aria-live="polite"></p>
+          <fieldset>
+            <legend data-i18n="runs.cases">Cases</legend>
+            <label class="runs-all"><input type="checkbox" id="eval-all" /><span data-i18n="runs.all">Select all</span></label>
+            <div id="eval-cases"></div>
+          </fieldset>
+          <p id="eval-estimate"></p>
+          <button id="eval-start" class="runs-primary" type="submit" disabled data-i18n="runs.startEval">Run evaluation</button>
+        </form>
+        <section class="runs-previous" aria-labelledby="runs-history-heading">
+          <h3 id="runs-history-heading" data-i18n="runs.history">Recent runs</h3>
+          <div id="runs-history"></div>
+        </section>
+      </div>
+      <div class="runs-main" id="runs-main">
+        <div class="runs-heading">
+          <div>
+            <h2 id="runs-title"></h2>
+            <p id="runs-status" role="status" aria-live="polite" aria-atomic="true"></p>
+          </div>
+          <label id="eval-baseline-wrap" hidden>
+            <span data-i18n="runs.baselineLabel">Baseline</span>
+            <select id="eval-baseline"></select>
+          </label>
+          <div class="runs-actions">
+            <button id="runs-repeat" type="button" data-i18n="runs.repeat" hidden>Repeat run</button>
+            <button id="runs-export" type="button" data-i18n="runs.export" hidden>Export report</button>
+            <button id="runs-cancel" type="button" data-i18n="runs.cancel" hidden>Cancel run</button>
+          </div>
+        </div>
+        <div id="runs-results" role="region" aria-labelledby="runs-title" tabindex="0"></div>
+      </div>
+    </div>
+  </dialog>
   <script type="module">
     import {
       createPromptQueue,
@@ -990,11 +1188,14 @@
     } from "/public/chat-queue.js";
     import { filterSessionSummaries } from "/public/session-filter.js";
     import { groupTasks, taskStatus, taskStatusLabel, taskTitle } from "/public/task-center.js";
-    import { createTaskWorkspaceUI, formatReviewComments } from "/public/task-workspace-ui.js";
+    import { createTaskWorkspaceUI, formatReviewComments, isTaskSessionId } from "/public/task-workspace-ui.js";
     import { createTaskTerminalUI } from "/public/task-terminal-ui.js";
     import { createComposerDrafts, shouldSubmitComposer } from "/public/composer-state.js";
     import { createTaskValidationUI } from "/public/task-validation-ui.js";
     import { createTaskTemplateUI } from "/public/task-templates.js";
+    import { createIssueUI } from "/public/github-issue-ui.js";
+    import { createProjectControls } from "/public/project-controls-ui.js";
+    import { createRunWorkspace, runLabels } from "/public/run-workspace.js";
     import { createGitHubPrReviewUI } from "/public/github-pr-review-ui.js";
     import { createGitHubCiDiagnosisUI } from "/public/github-ci-diagnosis-ui.js";
     import { createGitHubDeliveryLoopUI } from "/public/github-delivery-loop-ui.js";
@@ -1018,7 +1219,7 @@
       .querySelector('meta[name="dev-agent-capability-token"]')
       ?.getAttribute("content") ?? "";
     const nativeFetch = window.fetch.bind(window);
-    // Mutating Desktop APIs require the server-scoped token. Keeping this in
+    // Mutations and private project reads require the server-scoped token. Keeping this in
     // one request seam prevents individual panels from accidentally omitting
     // the capability header as new actions are added.
     window.fetch = (input, init = {}) => {
@@ -1032,7 +1233,11 @@
       if (
         resolvedUrl.origin === window.location.origin
         && resolvedUrl.pathname.startsWith("/api/")
-        && ["POST", "PUT", "PATCH", "DELETE"].includes(requestMethod)
+        && (["POST", "PUT", "PATCH", "DELETE"].includes(requestMethod)
+          || (requestMethod === "GET" && (
+            ["/api/project-memory", "/api/model-routing", "/api/team-board", "/api/coding-evals"].includes(resolvedUrl.pathname)
+            || /^\/api\/coding-evals\/eval-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\/report$/u.test(resolvedUrl.pathname)
+          )))
         && desktopCapabilityToken
       ) {
         const headers = new Headers(init.headers ?? (input instanceof Request ? input.headers : undefined));
@@ -1243,6 +1448,9 @@
     let taskTemplateUI = null;
     let githubPrReviewUI = null;
     let githubCiDiagnosisUI = null;
+    let issueUI = null;
+    let projectControls = null;
+    let runWorkspace = null;
     let githubDeliveryLoopUI = null;
     let scheduledTasksUI = null;
     let sessionSummaries = new Map();
@@ -1585,6 +1793,156 @@
         "githubPrReview.noComments": "No comments returned.",
         "githubPrReview.generalComment": "general",
         "githubPrReview.noDiff": "No diff loaded.",
+        "issue.testManifest": "The proposed test command needs review. No package.json was found in the tracked files or this change.",
+        "memory.title": "Project memory",
+        "memory.note": "Shared by this project’s sessions. Entries with recall enabled may be sent to the model.",
+        "memory.search": "Search text or source",
+        "memory.saved": "Saved memories",
+        "memory.count": "{count} saved",
+        "memory.empty": "No saved memories yet.",
+        "memory.noMatch": "No matching memories.",
+        "memory.addLabel": "New project memory",
+        "memory.placeholder": "Add a convention or decision…",
+        "memory.allow": "Allow recall",
+        "memory.add": "Save",
+        "memory.suggest": "Find suggestions in project",
+        "memory.review": "Review suggestions",
+        "memory.dismiss": "Dismiss",
+        "memory.accept": "Save this",
+        "memory.enable": "Allow recall",
+        "memory.disable": "Turn off recall",
+        "memory.forget": "Delete",
+        "memory.recalled": "Used last turn",
+        "memory.confirm.add": "Save this project memory?",
+        "memory.confirm.accept": "Save this suggestion as project memory?",
+        "memory.confirm.recall": "Change how this memory is used?",
+        "memory.confirm.forget": "Delete this memory for all sessions in this project?",
+        "memory.recallOn": "Recall is on. Future requests may send this text to the model.",
+        "memory.recallOff": "Recall is off. This entry will stay out of automatic context.",
+        "memory.loading": "Loading memories…",
+        "memory.extracting": "Looking for project guidance…",
+        "memory.saving": "Saving changes…",
+        "memory.updated": "Project memory updated.",
+        "memory.none": "No new suggestions found.",
+        "memory.error": "Could not complete this action. Refresh and try again.",
+        "memory.stale": "This entry changed or is no longer available. Refresh the list or find suggestions again.",
+        "memory.high": "High confidence",
+        "memory.medium": "Medium confidence",
+        "memory.low": "Low confidence",
+        "memory.architecture": "Architecture",
+        "memory.convention": "Convention",
+        "memory.decision": "Decision",
+        "routing.title": "Model routing",
+        "routing.mode": "Model selection",
+        "routing.auto": "Auto",
+        "routing.fast": "Fast",
+        "routing.balanced": "Balanced",
+        "routing.deep": "Deep",
+        "routing.fixed": "Pinned",
+        "routing.single": "Default",
+        "routing.pinned": "An environment variable pins the model for this session.",
+        "routing.unconfigured": "No routing profiles configured. This session uses its default model.",
+        "routing.active": "Your choice applies to the next request in this session.",
+        "routing.latest": "Latest choice",
+        "routing.preview": "Preview draft",
+        "routing.task.bugfix": "Bug fixes",
+        "routing.task.feature": "Features",
+        "routing.task.refactor": "Refactoring",
+        "routing.complexity.task-tier": "The {task} rule selected this tier.",
+        "routing.previewHint": "Type a draft to preview the model and cost locally.",
+        "routing.previewTitle": "Draft preview · not sent",
+        "routing.previewClose": "Back to latest",
+        "routing.previewing": "Checking this draft locally…",
+        "routing.previewError": "Cannot preview. Check available models and the remaining budget.",
+        "routing.previewCost": "First request estimate {amount}, excluding extra context and tools.",
+        "routing.previewUnpriced": "No price available for this model.",
+        "routing.session": "Session usage",
+        "routing.models": "Candidates and recent results",
+        "routing.idle": "No requests in this session yet.",
+        "routing.requests": "{count} requests",
+        "routing.cost": "Est. {amount}",
+        "routing.unpriced": "{count} unpriced",
+        "routing.unknown": "{count} with unknown usage",
+        "routing.tokenLimit": "{count} token limit",
+        "routing.costLimit": "{amount} cost limit",
+        "routing.complexity.short-text": "Short text task.",
+        "routing.complexity.greeting": "Greeting.",
+        "routing.complexity.standard": "Standard request.",
+        "routing.complexity.complex": "Complex task.",
+        "routing.complexity.large-request": "Long request.",
+        "routing.recalled": "{count} memories used",
+        "routing.history": "{ok} passed · {failed} failed · {ms} ms avg.",
+        "routing.loading": "Loading model preferences…",
+        "routing.saving": "Updating routing…",
+        "routing.updated": "Routing updated.",
+        "routing.error": "Could not update routing. Refresh and try again.",
+        "routing.reason.evaluation": "Won the matching coding comparison.",
+        "routing.fallback": "The initial choice {model} was unavailable. The configured fallback took over.",
+        "routing.eval.toggle": "Use coding evaluations",
+        "routing.eval.hint": "Use this project’s same-tier results from the last 30 days. A stronger model may cost more.",
+        "routing.eval.manual": "Switch to Auto to use comparisons.",
+        "routing.eval.bugfix": "Bug fixes · cases passed",
+        "routing.eval.feature": "Features · cases passed",
+        "routing.eval.refactor": "Refactoring · cases passed",
+        "routing.eval.insufficient": "A matching two-model comparison is missing. Test both cases in this category.",
+        "routing.eval.unjudged": "The latest comparison was interrupted. No scores were used.",
+        "routing.eval.outputLimited": "An answer reached the output limit without a usable solution. This comparison was skipped.",
+        "routing.eval.tie": "The models tied. Normal routing applied.",
+        "routing.eval.conflict": "No model beat every other candidate. Normal routing applied.",
+        "routing.eval.report": "View report",
+        "routing.eval.open": "Open evaluations",
+        "routing.eval.prepare": "Prepare comparison",
+        "routing.reason.manual": "You selected this tier.",
+        "routing.reason.explicit": "The model was explicitly selected.",
+        "routing.reason.default": "Using the default model.",
+        "routing.reason.configured": "Using the configured profile.",
+        "routing.reason.price": "Selected for its lower estimated cost.",
+        "routing.reason.history": "Selected using recent outcomes.",
+        "routing.reason.latency": "Selected for its shorter response time.",
+        "routing.reason.budget": "Selected to stay within budget.",
+        "issue.title": "Develop from a GitHub Issue",
+        "issue.url": "GitHub Issue URL",
+        "issue.load": "Preview",
+        "issue.start": "Start isolated plan…",
+        "issue.draft": "Download PR draft",
+        "issue.ready": "Use an open issue from this repository. Preview is read-only.",
+        "issue.base": "Local base {sha} · Untrusted issue content",
+        "issue.truncated": "Long content was truncated. Check the original issue for missing details.",
+        "issue.analysis": "Analyze acceptance criteria and tests in parallel (2 extra model requests)",
+        "issue.loading": "Checking the issue and local repository…",
+        "issue.loaded": "Review the description before sharing it with your model.",
+        "issue.confirm": "Create a worktree at this commit and send the previewed issue to your model in Plan mode? Applying changes requires a separate review.",
+        "issue.creating": "Checking for changes and creating a task…",
+        "issue.started": "Plan queued. Review changes before applying.",
+        "issue.retry": "Preview the issue again to start another plan.",
+        "issue.queueError": "Task created. Could not start the plan.",
+        "issue.invalid": "Use a github.com issue URL, not a pull request.",
+        "issue.origin": "The issue must belong to this checkout’s origin.",
+        "issue.stale": "The issue or local commit changed, or the preview expired. Preview again.",
+        "issue.closed": "This issue is closed.",
+        "issue.optIn": "Enable GitHub with DEV_AGENT_DESKTOP_GITHUB=1 and restart Desktop.",
+        "issue.cli": "GitHub CLI is unavailable.",
+        "issue.tooLarge": "The issue exceeds the size limit.",
+        "issue.cleanup": "Check the new worktree. Cleanup did not finish.",
+        "issue.error": "Could not open the issue task. Check repository access and preview again.",
+        "baseline.capture": "Run checks before applying",
+        "baseline.running": "Running checks on the unchanged task…",
+        "baseline.captured": "Baseline captured. Apply to compare the results.",
+        "baseline.dirty": "Capture requires a clean task worktree.",
+        "baseline.unavailable": "No comparable checks are available for this pending plan.",
+        "baseline.checks": "Checks · {added} new failures, {fixed} fixed, {existing} pre-existing, {unknown} unknown",
+        "baseline.tests": "Test cases · {added} new failures, {fixed} fixed, {existing} pre-existing, {unknown} unknown",
+        "baseline.totals": "Comparable tests · Passed {beforePass} → {afterPass} · Failed {beforeFail} → {afterFail}",
+        "baseline.added": "new failure",
+        "baseline.fixed": "fixed",
+        "baseline.existing": "previously failing",
+        "baseline.unknown": "unknown",
+        "baseline.cases": "{count} new test failures",
+        "baseline.workspace-changed": "Workspace changed. Results cannot be compared.",
+        "baseline.plan-changed": "Scope or checks changed. Results cannot be compared.",
+        "baseline.incomplete": "Insufficient evidence for a complete comparison.",
+        "baseline.cancelled": "Check cancelled. No comparison available.",
+        "baseline.partial-run": "Run all checks to compare with the baseline.",
         "githubDeliveryLoop.title": "Delivery loop",
         "githubDeliveryLoop.ready": "Open PRs with CI rollups. Read-only.",
         "githubDeliveryLoop.load": "List PRs",
@@ -1861,7 +2219,7 @@
         "composer.draftSaved": "Draft saved",
         "composer.draftSaving": "Saving draft…",
         "composer.draftWindow": "Draft in this window",
-        "composer.draftScope": "Per-session draft in this tab only. Up to 32 recent drafts, retained for 24 hours. Nothing is sent until you submit.",
+        "composer.draftScope": "Per-session draft in this tab only. Up to 32 recent drafts, retained for 24 hours. Preview uses the local service. The model only receives a submitted prompt.",
         "composer.draftWindowScope": "This draft is kept in this window only. It cannot be restored after a reload because browser storage is unavailable or the draft is too large.",
         "reasoning.title": "Model reasoning",
         "turn.queued": "Queued · position {position}",
@@ -2481,6 +2839,156 @@
         "githubPrReview.noComments": "没有返回评论。",
         "githubPrReview.generalComment": "全局评论",
         "githubPrReview.noDiff": "尚未加载差异。",
+        "issue.testManifest": "请核实新增的测试命令。Git 跟踪的文件和本次变更中均未发现 package.json。",
+        "memory.title": "项目记忆",
+        "memory.note": "本项目的会话共用这些记忆。允许召回的内容可能会发送给模型。",
+        "memory.search": "按内容或来源搜索",
+        "memory.saved": "已保存的记忆",
+        "memory.count": "已保存 {count} 条",
+        "memory.empty": "暂无已保存的记忆。",
+        "memory.noMatch": "没有匹配的记忆。",
+        "memory.addLabel": "新增项目记忆",
+        "memory.placeholder": "记录一条项目约定或决策…",
+        "memory.allow": "允许召回",
+        "memory.add": "保存",
+        "memory.suggest": "从项目中提炼建议",
+        "memory.review": "待确认的建议",
+        "memory.dismiss": "收起并清空",
+        "memory.accept": "保存这条",
+        "memory.enable": "允许召回",
+        "memory.disable": "关闭召回",
+        "memory.forget": "删除",
+        "memory.recalled": "上轮已引用",
+        "memory.confirm.add": "保存这条项目记忆吗？",
+        "memory.confirm.accept": "将这条建议保存为项目记忆吗？",
+        "memory.confirm.recall": "修改这条记忆的召回设置吗？",
+        "memory.confirm.forget": "从项目中删除这条记忆吗？所有会话都会受到影响。",
+        "memory.recallOn": "允许召回。后续请求可能将这段内容发送给模型。",
+        "memory.recallOff": "关闭召回。这条记忆不会自动加入模型上下文。",
+        "memory.loading": "正在读取记忆…",
+        "memory.extracting": "正在提炼项目建议…",
+        "memory.saving": "正在保存…",
+        "memory.updated": "项目记忆已更新。",
+        "memory.none": "没有发现新的建议。",
+        "memory.error": "操作未完成，请刷新后重试。",
+        "memory.stale": "这条内容已变化或失效，请刷新列表或重新提炼建议。",
+        "memory.high": "高置信度",
+        "memory.medium": "中置信度",
+        "memory.low": "低置信度",
+        "memory.architecture": "架构",
+        "memory.convention": "约定",
+        "memory.decision": "决策",
+        "routing.title": "智能调度",
+        "routing.mode": "选择模型档位",
+        "routing.auto": "自动",
+        "routing.fast": "快速",
+        "routing.balanced": "均衡",
+        "routing.deep": "深入",
+        "routing.fixed": "已锁定",
+        "routing.single": "默认模型",
+        "routing.pinned": "环境变量已锁定本会话使用的模型。",
+        "routing.unconfigured": "尚未配置调度档位，本会话使用默认模型。",
+        "routing.active": "选择会从本会话的下一次请求开始生效。",
+        "routing.latest": "上轮选择",
+        "routing.preview": "预览调度",
+        "routing.task.bugfix": "修复缺陷",
+        "routing.task.feature": "开发功能",
+        "routing.task.refactor": "重构代码",
+        "routing.complexity.task-tier": "采用「{task}」配置的档位。",
+        "routing.previewHint": "在输入框写下草稿后，可在本地预览模型和费用。",
+        "routing.previewTitle": "草稿预览 · 尚未发送",
+        "routing.previewClose": "返回上轮",
+        "routing.previewing": "正在本地预览草稿…",
+        "routing.previewError": "无法预览，请检查可用模型和剩余预算。",
+        "routing.previewCost": "首个请求预估 {amount}，未计入额外上下文和工具调用。",
+        "routing.previewUnpriced": "该模型尚未配置单价。",
+        "routing.session": "本会话用量",
+        "routing.models": "候选模型和近期表现",
+        "routing.idle": "本会话暂无模型请求。",
+        "routing.requests": "{count} 次请求",
+        "routing.cost": "预估 {amount}",
+        "routing.unpriced": "{count} 次价格未知",
+        "routing.unknown": "{count} 次用量未知",
+        "routing.tokenLimit": "令牌上限 {count}",
+        "routing.costLimit": "费用上限 {amount}",
+        "routing.complexity.short-text": "简短文本任务。",
+        "routing.complexity.greeting": "简短问候。",
+        "routing.complexity.standard": "常规请求。",
+        "routing.complexity.complex": "复杂任务。",
+        "routing.complexity.large-request": "长文本请求。",
+        "routing.recalled": "引用了 {count} 条记忆",
+        "routing.history": "成功 {ok} 次 · 失败 {failed} 次 · 平均 {ms} 毫秒",
+        "routing.loading": "正在读取模型设置…",
+        "routing.saving": "正在更新调度设置…",
+        "routing.updated": "调度设置已更新。",
+        "routing.error": "无法更新调度信息，请刷新后重试。",
+        "routing.reason.evaluation": "同类编程评测中通过的题目更多。",
+        "routing.fallback": "首选模型 {model} 不可用，已切换到配置的备用模型。",
+        "routing.eval.toggle": "参考编程评测",
+        "routing.eval.hint": "参考本项目近 30 天同档位的对比成绩。优先选择高分模型可能增加费用。",
+        "routing.eval.manual": "切回自动档后可参考评测成绩。",
+        "routing.eval.bugfix": "修复缺陷 · 通过题数",
+        "routing.eval.feature": "新增功能 · 通过题数",
+        "routing.eval.refactor": "重构代码 · 通过题数",
+        "routing.eval.insufficient": "缺少可比成绩。请用同档位的两个模型完成这类任务的两道题。",
+        "routing.eval.unjudged": "最近一次对比有题目无法判定，本轮未采用成绩。",
+        "routing.eval.outputLimited": "有作答达到输出上限，未获得可用答案。本轮未采用这组成绩。",
+        "routing.eval.tie": "通过题数相同，沿用常规调度。",
+        "routing.eval.conflict": "没有一个模型胜过所有其他候选，沿用常规调度。",
+        "routing.eval.report": "查看报告",
+        "routing.eval.open": "打开编程评测",
+        "routing.eval.prepare": "准备对比",
+        "routing.reason.manual": "按你手动选择的档位运行。",
+        "routing.reason.explicit": "使用明确指定的模型。",
+        "routing.reason.default": "使用默认模型。",
+        "routing.reason.configured": "使用已配置的模型方案。",
+        "routing.reason.price": "优先选择预估费用较低的模型。",
+        "routing.reason.history": "根据近期请求的结果选择。",
+        "routing.reason.latency": "优先选择响应较快的模型。",
+        "routing.reason.budget": "根据剩余预算选择。",
+        "issue.title": "从 GitHub Issue 开始开发",
+        "issue.url": "GitHub Issue 链接",
+        "issue.load": "预览",
+        "issue.start": "创建隔离任务并制定计划…",
+        "issue.draft": "下载 PR 草稿",
+        "issue.ready": "输入当前仓库中尚未关闭的 Issue 链接。预览只读取内容。",
+        "issue.base": "本地基准提交 {sha} · 以下内容来自外部 Issue",
+        "issue.truncated": "内容已截断，请核对原始 Issue。",
+        "issue.analysis": "并行分析验收条件和测试方案（额外请求模型两次）",
+        "issue.loading": "正在核对 Issue 和本地仓库…",
+        "issue.loaded": "请先检查下方内容，再决定是否发送给模型。",
+        "issue.confirm": "从以下提交创建独立工作树，并将预览的 Issue 发送给模型制定计划？应用代码变更仍需单独确认。",
+        "issue.creating": "正在复核内容并创建任务…",
+        "issue.started": "计划已加入队列。请在应用前审阅变更。",
+        "issue.retry": "请重新预览 Issue，再启动计划。",
+        "issue.queueError": "已创建任务，但未能启动计划。",
+        "issue.invalid": "请输入 github.com 上的 Issue 链接，PR 链接请使用审查面板。",
+        "issue.origin": "Issue 必须来自当前项目的 origin 仓库。",
+        "issue.stale": "内容或提交已变化，或预览已过期。请重新预览。",
+        "issue.closed": "该 Issue 已关闭。",
+        "issue.optIn": "请设置 DEV_AGENT_DESKTOP_GITHUB=1 并重启 Desktop。",
+        "issue.cli": "GitHub CLI 不可用。",
+        "issue.tooLarge": "Issue 超过大小限制。",
+        "issue.cleanup": "清理未完成，请检查新建的工作树。",
+        "issue.error": "无法打开 Issue 任务，请检查仓库权限后重新预览。",
+        "baseline.capture": "运行改前基线检查",
+        "baseline.running": "正在检查改动前的任务工作区…",
+        "baseline.captured": "已记录改前基线。应用后将对比验证结果。",
+        "baseline.dirty": "请在任务工作树尚无改动时记录基线。",
+        "baseline.unavailable": "当前计划没有可用于基线对比的检查。",
+        "baseline.checks": "检查项 · 新增失败 {added}，修复 {fixed}，原有失败 {existing}，不确定 {unknown}",
+        "baseline.tests": "测试用例 · 新增失败 {added}，修复 {fixed}，原有失败 {existing}，不确定 {unknown}",
+        "baseline.totals": "可比测试 · 通过 {beforePass} → {afterPass} · 失败 {beforeFail} → {afterFail}",
+        "baseline.added": "新增失败",
+        "baseline.fixed": "已修复",
+        "baseline.existing": "原有失败",
+        "baseline.unknown": "不确定",
+        "baseline.cases": "新增 {count} 个失败用例",
+        "baseline.workspace-changed": "工作区已变化，结果不可比。",
+        "baseline.plan-changed": "文件范围或检查项已变化，结果不可比。",
+        "baseline.incomplete": "证据不足，无法完整对比。",
+        "baseline.cancelled": "检查已取消，无法对比。",
+        "baseline.partial-run": "请运行全部检查以便与基线对比。",
         "githubDeliveryLoop.title": "交付闭环",
         "githubDeliveryLoop.ready": "按 PR 汇总 CI 状态。只读。",
         "githubDeliveryLoop.load": "列出 PR",
@@ -2757,7 +3265,7 @@
         "composer.draftSaved": "草稿已保存",
         "composer.draftSaving": "正在保存草稿…",
         "composer.draftWindow": "草稿仅保留在当前窗口",
-        "composer.draftScope": "草稿按会话保存在当前标签页，保留最近 32 份，最长 24 小时。点击发送前不会提交。",
+        "composer.draftScope": "草稿按会话保存在当前标签页，保留最近 32 份，最长 24 小时。调度预览由本地服务处理，点击发送后才会提交给模型。",
         "composer.draftWindowScope": "浏览器存储不可用或草稿过长，仅在当前窗口保留，刷新后无法恢复。",
         "reasoning.title": "模型思考",
         "turn.queued": "排队中 · 第 {position} 个",
@@ -3130,6 +3638,10 @@
 
     const LANGUAGE_STORAGE_KEY = "dev-agent-language";
     const SUPPORTED_LANGUAGES = ["en", "zh"];
+    for (const [key, [en, zh]] of Object.entries(runLabels)) {
+      translations.en["runs." + key] = en;
+      translations.zh["runs." + key] = zh;
+    }
     let languagePreference = readLanguagePreference();
     let statusDescriptor = { key: "status.idle", values: {}, state: "ready" };
     let desktopStatusNoteDescriptor = { key: "runtime.loading", values: {} };
@@ -3214,6 +3726,10 @@
       taskWorkspaceUI?.render();
       taskTemplateUI?.refresh();
       githubPrReviewUI?.render();
+      issueUI?.render();
+      projectControls?.render();
+      runWorkspace?.render();
+      taskValidationUI?.render();
       githubCiDiagnosisUI?.render();
       githubDeliveryLoopUI?.render();
       scheduledTasksUI?.render();
@@ -3474,6 +3990,8 @@
       currentSessionId = sessionId;
       restoreComposerDraft();
       githubPrReviewUI?.sessionChanged();
+      issueUI?.sessionChanged();
+      void projectControls?.sessionChanged();
       githubCiDiagnosisUI?.sessionChanged();
       githubDeliveryLoopUI?.sessionChanged();
     }
@@ -3489,7 +4007,7 @@
       writePersistedQueue(
         getSessionStorage(),
         sessionId,
-        state.queue.snapshot().queued,
+        state.queue.snapshot().queued.filter(item => !state.turns.get(item.turnId)?.issue),
       );
     }
 
@@ -6481,7 +6999,11 @@
       content.textContent = text;
       div.appendChild(content);
 
-      if (retryMessage && sessionId) {
+      if (turn?.issue && retryMessage) {
+        const note = document.createElement("div");
+        setLocalizedNode(note, "issue.retry");
+        div.appendChild(note);
+      } else if (retryMessage && sessionId) {
         const actions = document.createElement("div");
         actions.className = "error-actions";
         const retry = document.createElement("button");
@@ -6525,6 +7047,7 @@
       card.allow.hidden = applying || failed || terminal;
       card.retry.hidden = !failed;
       card.reject.hidden = terminal;
+      if (card.capture) card.capture.hidden = terminal || applying || failed;
       card.allow.disabled = applying || terminal;
       card.retry.disabled = applying || terminal;
       card.reject.disabled = applying || terminal;
@@ -6604,12 +7127,40 @@
         turnId: turn.turnId,
         review,
       };
+      if (isTaskSessionId(turn.sessionId)) {
+        const capture = document.createElement("button");
+        capture.type = "button";
+        setLocalizedNode(capture, "baseline.capture");
+        const result = document.createElement("div");
+        result.className = "baseline-result";
+        result.setAttribute("role", "status");
+        card.capture = capture;
+        card.delta = result;
+        capture.addEventListener("click", async () => {
+          if (turn.sessionId !== currentSessionId || !taskValidationUI) return;
+          capture.disabled = allow.disabled = true;
+          const error = await taskValidationUI.capture(review.changeSetId);
+          if (turn.sessionId !== currentSessionId) return;
+          if (error) result.textContent = error;
+          if (!card.checking) capture.disabled = allow.disabled = false;
+        });
+        actions.prepend(capture);
+      }
       const rejectPlan = () => void rejectPendingPlan(turn, card);
       const apply = () => void applyPlan(turn, review, card);
       allow.addEventListener("click", apply);
       retry.addEventListener("click", apply);
       reject.addEventListener("click", rejectPlan);
-      div.append(heading, summary, files, actions);
+      div.append(heading, summary, files);
+      if (review.missingTestManifest === true) {
+        const notice = document.createElement("p");
+        notice.className = "plan-review-warning";
+        notice.setAttribute("role", "alert");
+        setLocalizedNode(notice, "issue.testManifest");
+        div.appendChild(notice);
+      }
+      div.appendChild(actions);
+      if (card.delta) div.appendChild(card.delta);
 
       const wasAtBottom = isMessagesAtBottom();
       if (turn) {
@@ -6653,6 +7204,10 @@
         turn.planState = "rejected";
         setPlanCardState(card, "plan.rejected");
         setPlanCardActions(card, "rejected");
+        if (card.delta) {
+          card.delta.textContent = "";
+          void taskValidationUI?.refresh();
+        }
         const state = getSessionClientState(turn.sessionId);
         if (state) state.pausedReason = null;
         finishClientTurn(turn, "done");
@@ -6760,6 +7315,11 @@
           turn.planState = "applied";
           setPlanCardState(card, "plan.applied");
           setPlanCardActions(card, "applied");
+          if (card.delta) {
+            card.awaitingComparison = true;
+            card.delta.textContent = "";
+            void taskValidationUI?.refresh();
+          }
           appendUndo(review.changeSetId, approvalMessages.get(review.changeSetId));
           finishClientTurn(turn, "done");
         } else if (turn.planState === "expired") {
@@ -7189,6 +7749,8 @@
       composerDraftTimer = null;
       currentSessionId = null;
       githubPrReviewUI?.sessionChanged();
+      issueUI?.sessionChanged();
+      void projectControls?.sessionChanged();
       githubCiDiagnosisUI?.sessionChanged();
       githubDeliveryLoopUI?.sessionChanged();
       restoreComposerDraft();
@@ -7284,7 +7846,7 @@
       stopButton.disabled = state.active === null || activeChatSessionId !== sessionId;
     }
 
-    function enqueuePrompt(sessionId, message, mode = composerModeSelect.value) {
+    function enqueuePrompt(sessionId, message, mode = composerModeSelect.value, issue) {
       const state = getSessionClientState(sessionId);
       if (!state) return false;
       const result = state.queue.enqueue(message, { mode });
@@ -7293,6 +7855,7 @@
         return false;
       }
       const turn = createTurnRecord(sessionId, result.item, "queued");
+      if (issue) turn.issue = issue;
       if (sessionId === currentSessionId) {
         messages.querySelector(".empty")?.remove();
         ensureTurnView(turn);
@@ -7369,6 +7932,7 @@
       const state = getSessionClientState(turn.sessionId);
       if (!state || state.active !== turn) return;
       turn.outcome = outcome;
+      if (turn.issue && turn.sessionId === currentSessionId) issueUI?.finish(outcome);
       state.ledger.close(turn.turnId, outcome);
       updateTurnState(turn, outcome);
       state.active = null;
@@ -7423,13 +7987,15 @@
           body: JSON.stringify(
             turn.kind === "autofix"
               ? { sessionId: requestSessionId }
-              : { message: turn.message, sessionId: requestSessionId, mode: turn.mode },
+              : { message: turn.message, sessionId: requestSessionId, mode: turn.mode, ...turn.issue },
           ),
           signal: controller.signal,
         });
         if (!res.ok || !res.body) {
           const text = await res.text().catch(() => "");
-          if (res.status === 409) {
+          // The Issue reference is single-use. Retrying as a plain prompt
+          // would lose its context and could change the execution mode.
+          if (res.status === 409 && !turn.issue) {
             state.queue.requeueActive();
             persistSessionQueue(requestSessionId);
             state.active = null;
@@ -7469,6 +8035,7 @@
           turn.outcome = "failed";
         }
       } finally {
+        if (requestSessionId === currentSessionId) void projectControls?.refreshRouting();
         if (state.active !== turn || turn.requestId !== requestId) {
           if (currentSessionId === requestSessionId && activeChatSessionId === null) {
             void loadSessionView(requestSessionId);
@@ -7982,7 +8549,18 @@
       documentRef: document,
       fetcher: fetch,
       translate: t,
-      getSessionId: () => currentSessionId,
+      getSessionId: () => isTaskSessionId(currentSessionId) ? currentSessionId : undefined,
+      onSnapshot: (snapshot, delta) => {
+        if (snapshot?.sessionId !== currentSessionId) return;
+        for (const card of planMessages.values()) {
+          if (card.sessionId !== currentSessionId || !card.delta || !card.element.isConnected) continue;
+          if (card.capture.hidden && !card.awaitingComparison) continue;
+          card.checking = snapshot.state === "running";
+          card.capture.disabled = card.allow.disabled = card.checking;
+          card.delta.textContent = delta;
+          if (card.awaitingComparison && !card.checking && snapshot.mode !== "baseline") card.awaitingComparison = false;
+        }
+      },
       insertFeedback: (feedback) => {
         const separator = input.value.trim() ? "\n\n" : "";
         input.value = `${input.value}${separator}${feedback}`;
@@ -8034,6 +8612,26 @@
       },
       focusPrompt: () => input.focus(),
     });
+    runWorkspace = createRunWorkspace({
+      documentRef: document, fetcher: fetch, getLanguage: () => languagePreference,
+      confirmAction: message => window.confirm(message),
+    });
+    projectControls = createProjectControls({
+      documentRef: document, fetcher: fetch, translate: t,
+      getSessionId: () => currentSessionId,
+      openEvaluation: selection => runWorkspace.openEvaluation(selection),
+      getPrompt: () => input.value,
+      confirmAction: message => window.confirm(message),
+    });
+    input.addEventListener("input", () => projectControls.draftChanged());
+    issueUI = createIssueUI({
+      documentRef: document, fetcher: fetch, translate: t,
+      getSessionId: () => currentSessionId,
+      activateSession: activateTaskSession,
+      enqueue: enqueuePrompt,
+      confirmAction: message => window.confirm(message),
+      onCreated: () => { void taskWorkspaceUI?.refresh(); },
+    });
     githubCiDiagnosisUI = createGitHubCiDiagnosisUI({
       documentRef: document, fetcher: fetch, translate: t,
       getSessionId: () => currentSessionId,
@@ -8057,6 +8655,7 @@
     githubDeliveryLoopUI = createGitHubDeliveryLoopUI({
       documentRef: document, fetcher: fetch, translate: t,
       getSessionId: () => currentSessionId ?? "desktop-default",
+      canCheckLineage: isTaskSessionId,
       getFallbackRepo: () => document.getElementById("github-pr-review-url")?.value ?? "",
       onPrSelected: (entry) => {
         const targetInput = document.getElementById("github-pr-review-url");

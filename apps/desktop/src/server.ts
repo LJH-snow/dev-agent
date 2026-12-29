@@ -5,7 +5,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { opendir, readFile, realpath, rename, rm, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
-import { dirname, join, extname, sep, resolve as resolvePath } from "node:path";
+import { dirname, join, extname, sep, isAbsolute, relative, resolve as resolvePath } from "node:path";
 import {
   ScheduledTaskManager,
   type ScheduleDefinition,
@@ -20,6 +20,8 @@ import {
   DEFAULT_EVIDENCE_RETENTION,
   EvidenceAuditLimitError,
   FileMemory,
+  projectMemoryFilePath,
+  ProjectMemoryStore,
   scanWorkspace,
   SecurityAuditHistoryStore,
   selectEvidenceForAudit,
@@ -76,9 +78,14 @@ import {
   TaskWorkspaceError,
 } from "./task-workspaces.js";
 import { TaskPresentationStore, TaskPresentationError, isTaskSessionId, parseTaskPresentationPatch, taskExcerpt, type TaskPresentation } from "./task-presentation.js";
-import { buildDeliveryReport, renderDeliveryReportMarkdown } from "./delivery-report.js";
+import { modelRoutingRequest, projectMemoryRequest, type RoutingSession } from "./project-intelligence.js";
+import { DesktopRuns, isRunEndpoint } from "./desktop-runs.js";
+import { IssueWorkflow } from "./issue-workflow.js";
+import { loadGitHubIssue, type GitHubIssueResult, type IssuePlanContext } from "./github-issue.js";
+import { buildDeliveryReport, renderDeliveryReportMarkdown, renderPullRequestDraft } from "./delivery-report.js";
 import { loadGitHubCiDiagnosis, normalizeCiDiagnosisSnapshot, type CiDiagnosisResult, type CiDiagnosisSnapshot } from "./github-ci-diagnosis.js";
-import { compareCiDiagnosis, type RepairVerification } from "./github-repair-verify.js";
+import { compareCiDiagnosis } from "./github-repair-verify.js";
+import { lastRepairVerification } from "./github-repair-lineage.js";
 import { DesktopTaskTerminalManager, TaskTerminalError } from "./task-terminal.js";
 import {
   DesktopTaskValidationManager,
@@ -133,7 +140,7 @@ import {
 } from "./github-pr-list.js";
 
 /** The slice of a chat session the server needs; tests inject fakes. */
-export interface DesktopChatSession {
+export interface DesktopChatSession extends Partial<RoutingSession> {
   readonly id?: string;
   /** Metadata-only description of the executor backend; absent on legacy fakes. */
   readonly executorMode?: ExecutorMode;
@@ -153,6 +160,7 @@ export interface DesktopChatSession {
       readonly requestApproval?: ApprovalRequester;
       readonly runId?: string;
       readonly mode?: "normal" | "plan";
+      readonly issue?: IssuePlanContext;
     }
   ): Promise<void>;
   /** Returns the latest failed/blocked validation as an Autofix target. */
@@ -228,6 +236,8 @@ export interface DesktopServerOptions {
   readonly githubPrReview?: (input: GitHubPrReviewInput, workingDirectory?: string) => Promise<GitHubPrReviewResult>;
   /** Opt-in, bounded GitHub Actions diagnosis without remote mutations. */
   readonly githubCiDiagnosis?: (url: string, expectedSha?: string) => Promise<CiDiagnosisResult>;
+  /** Read-only issue lookup, using the configured GitHub opt-in by default. */
+  readonly githubIssue?: (url: string) => Promise<GitHubIssueResult>;
   /** Opt-in, bounded, read-only open-PR listing with check rollups. */
   readonly githubPrList?: (input: GitHubPrListInput, workingDirectory?: string) => Promise<GitHubPrListResult>;
   /** Overrides the persisted schedule registry location, primarily for tests. */
@@ -298,6 +308,7 @@ type PendingPlan = {
   readonly prompt: string;
   readonly review: ChangeSetReview;
   status: PendingPlanStatus;
+  baselineRequested?: boolean;
   readonly autofix?: DesktopAutoFixLoop;
 };
 
@@ -376,25 +387,17 @@ const mimeTypes: Record<string, string> = {
 };
 
 export function createDesktopServer(options: DesktopServerOptions = {}): Server {
-  const defaultSession: DesktopChatSession = options.session ?? new ChatSession();
+  const projectRoot = resolvePath(options.workspaceRoot ?? process.cwd());
+  const desktopRuns = new DesktopRuns(projectRoot);
+  const projectMemory = new ProjectMemoryStore({ filePath: projectMemoryFilePath(projectRoot), projectRoot });
+  const defaultSession: DesktopChatSession = options.session ?? new ChatSession({ workingDirectory: projectRoot, projectMemory });
   const defaultSessionId = defaultSession.id ?? "desktop-default";
   let activeSessionId: string | undefined = defaultSessionId;
   const createSession =
     options.createSession ?? ((sessionId: string, workingDirectory?: string) =>
-      new ChatSession({ sessionId, ...(workingDirectory ? { workingDirectory } : {}) }));
+      new ChatSession({ sessionId, workingDirectory: workingDirectory ?? projectRoot, projectRoot, projectMemory }));
   const sessions = new Map<string, DesktopChatSession>([[defaultSessionId, defaultSession]]);
   const maxSessionRegistryEntries = 256;
-  // Per-process repair provenance: which failing PR head each repair task was
-  // created from, plus the latest human-initiated remote verification.
-  const repairLineage = new Map<string, {
-    readonly prUrl: string;
-    readonly failedSha: string;
-    readonly branch: string;
-    readonly createdAt: string;
-    readonly failingSnapshot: CiDiagnosisSnapshot;
-    lastVerification?: { readonly verification: RepairVerification; readonly verifiedAt: string };
-  }>();
-  const maxRepairLineageEntries = 256;
   const inFlight = new Set<string>();
   const runs = new DesktopRunRegistry();
   const executionHistoryStateFile = options.executionHistoryStateFile
@@ -435,6 +438,9 @@ export function createDesktopServer(options: DesktopServerOptions = {}): Server 
     ...(options.workspaceStateFile === undefined ? {} : { stateFile: options.workspaceStateFile }),
   });
   const taskValidationManager = new DesktopTaskValidationManager();
+  const issueRoot = options.workspaceRoot ?? process.cwd();
+  const issues = new IssueWorkflow(issueRoot, taskWorkspaces,
+    options.githubIssue ?? ((url) => loadGitHubIssue(url, { workingDirectory: issueRoot })));
   // Built-in scheduled jobs are read-only watchers; the ci-watch runner calls
   // the delivery-loop loaders directly, so the GitHub opt-in gate still applies.
   const scheduledJobRunner = options.scheduledJobRunner ?? (async (definition: ScheduleDefinition) => {
@@ -574,10 +580,16 @@ export function createDesktopServer(options: DesktopServerOptions = {}): Server 
     }
 
     if (
-      (url.pathname === "/api/monitoring"
+      (isRunEndpoint(url.pathname)
+        || url.pathname === "/api/project-memory"
+        || url.pathname === "/api/model-routing"
+        || url.pathname === "/api/monitoring"
         || url.pathname.startsWith("/api/capabilities/")
         || url.pathname === "/api/mcp/health"
         || url.pathname.endsWith("/delivery-report")
+        || url.pathname.endsWith("/pr-draft")
+        || url.pathname === "/api/github/issue-preview"
+        || url.pathname === "/api/github/issue-task"
         || url.pathname === "/api/github/pr-review"
         || url.pathname === "/api/github/ci-diagnosis"
         || url.pathname === "/api/github/ci-repair"
@@ -615,9 +627,59 @@ export function createDesktopServer(options: DesktopServerOptions = {}): Server 
         return;
       }
 
+      if (isRunEndpoint(url.pathname)) {
+        let body: Record<string, unknown> | undefined;
+        if (req.method === "POST") {
+          const raw = await readJsonBody(req, res);
+          if (raw === undefined) return;
+          const parsed = parseJsonObjectBody<Record<string, unknown>>(raw);
+          if (parsed.ok) body = parsed.value;
+        }
+        const result = await desktopRuns.request(req.method ?? "", url, body);
+        res.writeHead(result.status, {
+          "content-type": "application/json; charset=utf-8", "cache-control": "no-store",
+          "x-content-type-options": "nosniff",
+          ...(result.filename ? { "content-disposition": `attachment; filename="${result.filename}"` } : {}),
+        });
+        res.end(JSON.stringify(result.body));
+        return;
+      }
+
+      if (url.pathname === "/api/project-memory" || url.pathname === "/api/model-routing") {
+        const send = (status: number, body: unknown) => {
+          res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+          res.end(JSON.stringify(body));
+        };
+        if (req.method !== "GET" && req.method !== "POST") return send(405, { code: "method-not-allowed" });
+        let body: Record<string, unknown> | undefined;
+        if (req.method === "POST") {
+          const raw = await readJsonBody(req, res);
+          if (raw === undefined) return;
+          const parsed = parseJsonObjectBody<Record<string, unknown>>(raw);
+          if (!parsed.ok) return send(400, { code: "invalid-request" });
+          body = parsed.value;
+        }
+        const result = url.pathname === "/api/project-memory"
+          ? await projectMemoryRequest(projectMemory, url, body)
+          : await modelRoutingRequest(url, body, id => sessionFor(id)?.session, id => inFlight.has(id) || taskValidationManager.hasRunning(id));
+        return send(result.status, result.body);
+      }
+
       if (req.method === "GET" && url.pathname === "/health") {
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify({ status: "ok", executorMode: defaultSession.executorMode ?? "unknown" }));
+        return;
+      }
+
+      if (req.method === "POST" && (url.pathname === "/api/github/issue-preview" || url.pathname === "/api/github/issue-task")) {
+        const body = await readJsonBody(req, res);
+        if (body === undefined) return;
+        const parsed = parseJsonObjectBody<Record<string, unknown>>(body);
+        const result = !parsed.ok ? { status: 400, body: { code: "invalid-request" } }
+          : url.pathname === "/api/github/issue-preview" ? await issues.preview(parsed.value)
+          : await issues.start(parsed.value, (id) => !!sessionFor(id), () => res.destroyed);
+        res.writeHead(result.status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+        res.end(JSON.stringify(result.body));
         return;
       }
 
@@ -669,21 +731,18 @@ export function createDesktopServer(options: DesktopServerOptions = {}): Server 
           sendRepairError(final.status === "disabled" ? "opt-in-required" : final.status === "stale" ? "stale-head" : final.status === "unavailable" ? "remote-unavailable" : final.status, final.status === "disabled" ? 403 : final.status === "unavailable" ? 502 : 409);
           return;
         }
-        const created = sessionFor(workspace.sessionId);
-        if (!created) {
+        try {
+          if (!final.snapshot) throw new TaskWorkspaceError("CI diagnosis unavailable.", 502, "remote-unavailable");
+          await taskWorkspaces.saveRepairLineage({
+            sessionId: workspace.sessionId, branch: workspace.branch, createdAt: workspace.createdAt,
+            prUrl: target.url, failingSnapshot: final.snapshot,
+          });
+          if (!sessionFor(workspace.sessionId)) throw new TaskWorkspaceError("Session limit reached.", 409, "workspace-limit");
+        } catch (error) {
           try { await taskWorkspaces.cleanup(workspace.sessionId, false); }
           catch { sendRepairError("workspace-cleanup-failed", 500); return; }
-          sendRepairError("workspace-limit", 409); return;
-        }
-        if (final.snapshot) {
-          if (repairLineage.size >= maxRepairLineageEntries) {
-            const oldest = repairLineage.keys().next().value;
-            if (oldest !== undefined) repairLineage.delete(oldest);
-          }
-          repairLineage.set(workspace.sessionId, {
-            prUrl: target.url, failedSha: expectedSha, branch: workspace.branch,
-            createdAt: new Date().toISOString(), failingSnapshot: final.snapshot,
-          });
+          if (error instanceof TaskWorkspaceError) { sendRepairError(error.code, error.statusCode); return; }
+          sendRepairError("workspace-unavailable", 500); return;
         }
         res.writeHead(201, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" });
         res.end(JSON.stringify({ sessionId: workspace.sessionId, branch: workspace.branch, headSha: expectedSha,
@@ -727,28 +786,28 @@ export function createDesktopServer(options: DesktopServerOptions = {}): Server 
       }
 
       if (req.method === "GET" && url.pathname === "/api/github/repair-lineage") {
-        const sessionId = normalizeSessionIdForRequest(url.searchParams.get("sessionId") ?? undefined);
-        if (!sessionId) {
+        const ids = url.searchParams.getAll("sessionId");
+        const sessionId = ids[0];
+        if (ids.length !== 1 || !sessionId || !isTaskSessionId(sessionId)) {
           res.writeHead(400, { "content-type": "application/json", "cache-control": "no-store" });
-          res.end(JSON.stringify({ error: "sessionId is too long", code: "invalid-session" }));
+          res.end(JSON.stringify({ error: "An exact session ID is required.", code: "invalid-session" }));
           return;
         }
-        const lineage = repairLineage.get(sessionId);
+        const lineage = await taskWorkspaces.repairLineageFor(sessionId);
         if (!lineage) {
           res.writeHead(404, { "content-type": "application/json", "cache-control": "no-store" });
           res.end(JSON.stringify({ error: "No CI repair lineage is recorded for this session.", code: "no-lineage" }));
           return;
         }
+        const last = lastRepairVerification(lineage);
         res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" });
         res.end(JSON.stringify({
           sessionId,
           prUrl: lineage.prUrl,
-          failedSha: lineage.failedSha,
+          failedSha: lineage.failingSnapshot.headSha,
           branch: lineage.branch,
           createdAt: lineage.createdAt,
-          ...(lineage.lastVerification
-            ? { lastVerification: lineage.lastVerification.verification, lastVerifiedAt: lineage.lastVerification.verifiedAt }
-            : {}),
+          ...(last ? { lastVerification: last.verification, lastVerifiedAt: last.verifiedAt } : {}),
         }));
         return;
       }
@@ -763,13 +822,13 @@ export function createDesktopServer(options: DesktopServerOptions = {}): Server 
           res.end(JSON.stringify({ error: "invalid repair verification request", code: "invalid-request" }));
           return;
         }
-        const sessionId = normalizeSessionIdForRequest(parsed.value.sessionId);
-        if (!sessionId) {
+        const sessionId = parsed.value.sessionId;
+        if (!isTaskSessionId(sessionId)) {
           res.writeHead(400, { "content-type": "application/json", "cache-control": "no-store" });
-          res.end(JSON.stringify({ error: "sessionId is too long", code: "invalid-session" }));
+          res.end(JSON.stringify({ error: "An exact session ID is required.", code: "invalid-session" }));
           return;
         }
-        const lineage = repairLineage.get(sessionId);
+        const lineage = await taskWorkspaces.repairLineageFor(sessionId);
         if (!lineage) {
           res.writeHead(404, { "content-type": "application/json", "cache-control": "no-store" });
           res.end(JSON.stringify({ error: "No CI repair lineage is recorded for this session.", code: "no-lineage" }));
@@ -795,9 +854,14 @@ export function createDesktopServer(options: DesktopServerOptions = {}): Server 
         }
         const verification = compareCiDiagnosis(lineage.failingSnapshot, snapshot);
         const verifiedAt = new Date().toISOString();
-        lineage.lastVerification = { verification, verifiedAt };
+        try {
+          await taskWorkspaces.saveRepairLineage({ ...lineage, lastCheck: { snapshot, verifiedAt } }, lineage);
+        } catch (error) {
+          sendTaskWorkspaceError(res, error);
+          return;
+        }
         res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" });
-        res.end(JSON.stringify({ sessionId, prUrl: lineage.prUrl, failedSha: lineage.failedSha, verifiedAt, verification }));
+        res.end(JSON.stringify({ sessionId, prUrl: lineage.prUrl, failedSha: lineage.failingSnapshot.headSha, verifiedAt, verification }));
         return;
       }
 
@@ -1440,8 +1504,9 @@ export function createDesktopServer(options: DesktopServerOptions = {}): Server 
           if (!summary.usage) {
             return withRun;
           }
-          const session = sessions.get(summary.sessionId) ?? defaultSession;
-          const cost = session.estimateCost?.(summary.usage);
+          const session = sessions.get(summary.sessionId);
+          const pricing = session ?? (defaultSession.routingSnapshot?.().configured ? undefined : defaultSession);
+          const cost = pricing?.estimateCost?.(summary.usage);
           return cost === undefined ? withRun : { ...withRun, cost };
         });
         res.writeHead(200, { "content-type": "application/json" });
@@ -1617,7 +1682,9 @@ export function createDesktopServer(options: DesktopServerOptions = {}): Server 
           res.end(JSON.stringify({ error: parsed.error }));
           return;
         }
-        const unsupportedFields = Object.keys(parsed.value).filter((key) => key !== "sessionId" && key !== "mode");
+        const baseline = parsed.value.mode === "baseline";
+        const unsupportedFields = Object.keys(parsed.value).filter((key) =>
+          key !== "sessionId" && key !== "mode" && !(baseline && key === "changeSetId"));
         if (unsupportedFields.length > 0) {
           res.writeHead(400, { "content-type": "application/json" });
           res.end(JSON.stringify({ error: "task validation only accepts sessionId and mode" }));
@@ -1626,7 +1693,7 @@ export function createDesktopServer(options: DesktopServerOptions = {}): Server 
         const mode = parseTaskValidationMode(parsed.value.mode);
         if (mode === undefined) {
           res.writeHead(400, { "content-type": "application/json" });
-          res.end(JSON.stringify({ error: "mode must be all or failed" }));
+          res.end(JSON.stringify({ error: "mode must be all, failed or baseline" }));
           return;
         }
         const sessionId = normalizeSessionIdForRequest(
@@ -1665,6 +1732,14 @@ export function createDesktopServer(options: DesktopServerOptions = {}): Server 
           res.end(JSON.stringify({ error: "session registry limit reached" }));
           return;
         }
+        const baselineKey = baseline && typeof parsed.value.changeSetId === "string"
+          ? pendingPlanKey(sessionId, parsed.value.changeSetId) : undefined;
+        const plan = baselineKey && pendingPlans.get(baselineKey);
+        if (baseline && (!plan || plan.status !== "ready" || parsed.value.sessionId !== sessionId)) {
+          res.writeHead(409, { "content-type": "application/json" });
+          res.end(JSON.stringify({ code: "task-baseline-requires-plan", error: "A pending plan is required." }));
+          return;
+        }
         if (!resolved.session.prepareTaskValidation || !resolved.session.runTaskValidation) {
           res.writeHead(501, { "content-type": "application/json" });
           res.end(JSON.stringify({ error: "task validation is unavailable", code: "task-validation-unavailable" }));
@@ -1681,14 +1756,23 @@ export function createDesktopServer(options: DesktopServerOptions = {}): Server 
             }));
             return;
           }
+          const directory = await taskWorkspaces.terminalWorkingDirectory(sessionId);
+          if (inFlight.has(sessionId) || terminalManager.hasRunning(sessionId)
+            || (baselineKey && pendingPlans.get(baselineKey) !== plan)) {
+            res.writeHead(409, { "content-type": "application/json" });
+            res.end(JSON.stringify({ code: "task-validation-running", error: "The task state has changed." }));
+            return;
+          }
           const taskSession = resolved.session as TaskValidationSession;
+          if (plan) plan.baselineRequested = true;
           const snapshot = await taskValidationManager.start(
             sessionId,
             taskSession,
             validationFiles.length,
-            validationFiles.map((file) => file.path),
+            plan ? reviewPaths(plan.review, directory) : validationFiles.map((file) => file.path),
             validationPolicyForSession(resolved.session),
             mode,
+            directory,
           );
           res.writeHead(202, { "content-type": "application/json", "cache-control": "no-store" });
           res.end(JSON.stringify(snapshot));
@@ -1732,8 +1816,9 @@ export function createDesktopServer(options: DesktopServerOptions = {}): Server 
         return;
       }
 
-      if (req.method === "GET" && url.pathname.startsWith("/api/sessions/") && url.pathname.endsWith("/delivery-report")) {
-        const rawId = url.pathname.slice("/api/sessions/".length, -"/delivery-report".length);
+      const draft = url.pathname.endsWith("/pr-draft");
+      if (req.method === "GET" && url.pathname.startsWith("/api/sessions/") && (draft || url.pathname.endsWith("/delivery-report"))) {
+        const rawId = url.pathname.slice("/api/sessions/".length, url.pathname.lastIndexOf("/"));
         let sessionId: string;
         try { sessionId = decodeURIComponent(rawId); } catch { sessionId = ""; }
         if (rawId.includes("/") || !isTaskSessionId(sessionId)) {
@@ -1750,25 +1835,31 @@ export function createDesktopServer(options: DesktopServerOptions = {}): Server 
         }
         // An unavailable diff is explicitly recorded as unverified, never as an empty clean tree.
         const diff = await taskWorkspaces.diff(sessionId).catch(() => undefined);
-        const lineage = repairLineage.get(sessionId);
+        const lineage = await taskWorkspaces.repairLineageFor(sessionId);
+        const last = lineage && lastRepairVerification(lineage);
         const report = buildDeliveryReport(sessionId, workspace, diff, taskValidationManager.get(sessionId), {
           active: inFlight.has(sessionId) || taskValidationManager.hasRunning(sessionId) || terminalManager.hasRunning(sessionId),
-        }, lineage?.lastVerification ? {
-          verdict: lineage.lastVerification.verification.verdict,
+        }, lineage && last ? {
+          verdict: last.verification.verdict,
           prUrl: lineage.prUrl,
-          beforeHeadSha: lineage.lastVerification.verification.beforeHeadSha,
-          afterHeadSha: lineage.lastVerification.verification.afterHeadSha,
-          verifiedAt: lineage.lastVerification.verifiedAt,
+          beforeHeadSha: last.verification.beforeHeadSha,
+          afterHeadSha: last.verification.afterHeadSha,
+          verifiedAt: last.verifiedAt,
         } : undefined);
+        if (draft && (!workspace.issueUrl || !diff)) {
+          res.writeHead(409, { "content-type": "application/json", "cache-control": "no-store" });
+          res.end(JSON.stringify({ code: "issue-task-required" }));
+          return;
+        }
         let markdown: string;
-        try { markdown = renderDeliveryReportMarkdown(report); } catch {
+        try { markdown = draft ? renderPullRequestDraft(report, workspace.issueUrl!) : renderDeliveryReportMarkdown(report); } catch {
           res.writeHead(413, { "content-type": "application/json", "cache-control": "no-store" });
           res.end(JSON.stringify({ error: "delivery report exceeds size limit" }));
           return;
         }
         res.writeHead(200, {
           "content-type": "text/markdown; charset=utf-8",
-          "content-disposition": `attachment; filename="${sessionId}-delivery.md"`,
+          "content-disposition": `attachment; filename="${sessionId}-${draft ? "pr-draft" : "delivery"}.md"`,
           "x-content-type-options": "nosniff",
           "cache-control": "no-store",
         });
@@ -1893,6 +1984,8 @@ export function createDesktopServer(options: DesktopServerOptions = {}): Server 
         }
         try {
           const result = await taskWorkspaces.cleanup(sessionId, inFlight.has(sessionId) || terminalManager.hasRunning(sessionId) || taskValidationManager.hasRunning(sessionId));
+          issues.forget(sessionId);
+          taskValidationManager.clear(sessionId);
           res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
           res.end(JSON.stringify(result));
         } catch (error) {
@@ -2267,6 +2360,7 @@ export function createDesktopServer(options: DesktopServerOptions = {}): Server 
           }
         }
         sessions.delete(sessionId);
+        issues.forget(sessionId);
         taskValidationManager.clear(sessionId);
         clearSessionRuntimeState(sessionId);
         await executionHistory.clear(sessionId).catch(() => false);
@@ -2287,6 +2381,12 @@ export function createDesktopServer(options: DesktopServerOptions = {}): Server 
           }
 
           deleted = (await taskPresentation.remove(sessionId)) || deleted;
+          try {
+            deleted = (await taskWorkspaces.clearGitHubLinks(sessionId)) || deleted;
+          } catch (error) {
+            sendTaskWorkspaceError(res, error);
+            return;
+          }
           if (!deleted) {
             res.writeHead(404, { "content-type": "application/json" });
             res.end(JSON.stringify({ error: "unknown session" }));
@@ -2370,6 +2470,11 @@ export function createDesktopServer(options: DesktopServerOptions = {}): Server 
             return;
           }
 
+          if (taskWorkspaces.isTaskSession(to)) {
+            res.writeHead(409, { "content-type": "application/json" });
+            res.end(JSON.stringify({ error: "task session IDs are tied to their Git branch and worktree" }));
+            return;
+          }
           inFlight.add(to);
           try {
             const source = memoryPathFor(from);
@@ -2722,7 +2827,7 @@ export function createDesktopServer(options: DesktopServerOptions = {}): Server 
           await streamChat(
             res,
             session,
-            buildDesktopAutoFixPrompt(target),
+            buildDesktopAutoFixPrompt(target, taskValidationManager.get(id)),
             "plan",
             approvals,
             sessionAllowlist,
@@ -2751,6 +2856,8 @@ export function createDesktopServer(options: DesktopServerOptions = {}): Server 
           message?: unknown;
           sessionId?: unknown;
           mode?: unknown;
+          issuePlanId?: unknown;
+          analyzeIssue?: unknown;
         }>(body);
         if (!parsedResult.ok) {
           res.writeHead(400, { "content-type": "application/json" });
@@ -2775,6 +2882,13 @@ export function createDesktopServer(options: DesktopServerOptions = {}): Server 
           return;
         }
         const mode: "normal" | "plan" = parsed.mode === "plan" ? "plan" : "normal";
+        if ((parsed.issuePlanId !== undefined || parsed.analyzeIssue !== undefined)
+          && (mode !== "plan" || typeof parsed.sessionId !== "string" || typeof parsed.issuePlanId !== "string"
+            || (parsed.analyzeIssue !== undefined && typeof parsed.analyzeIssue !== "boolean"))) {
+          res.writeHead(400, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: "An Issue task requires an isolated plan." }));
+          return;
+        }
 
         const sessionId = normalizeSessionIdForRequest(
           typeof parsed.sessionId === "string" ? parsed.sessionId : undefined
@@ -2806,6 +2920,12 @@ export function createDesktopServer(options: DesktopServerOptions = {}): Server 
           res.end(JSON.stringify({ error: "a plan review is already pending", code: "pending-plan" }));
           return;
         }
+        const issueInput = typeof parsed.issuePlanId === "string" ? issues.takePlan(parsed.issuePlanId, sessionId) : undefined;
+        if (parsed.issuePlanId !== undefined && !issueInput) {
+          res.writeHead(409, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: "Issue plan expired or unavailable.", code: "stale-issue-plan" }));
+          return;
+        }
         const resolved = sessionFor(sessionId);
         if (!resolved) {
           res.writeHead(429, { "content-type": "application/json" });
@@ -2827,8 +2947,13 @@ export function createDesktopServer(options: DesktopServerOptions = {}): Server 
         const controller = new AbortController();
         runControllers.set(id, controller);
         const runId = randomUUID();
-        const run = runs.start(id, runId);
         try {
+          if (issueInput) {
+            try { await taskWorkspaces.terminalWorkingDirectory(id); }
+            catch (error) { sendTaskWorkspaceError(res, error); return; }
+            if (res.destroyed || controller.signal.aborted) return;
+          }
+          const run = runs.start(id, runId);
           await streamChat(
             res,
             session,
@@ -2841,6 +2966,8 @@ export function createDesktopServer(options: DesktopServerOptions = {}): Server 
             controller,
             run,
             () => persistRunHistory(run),
+            undefined,
+            issueInput ? { ...issueInput, analyze: parsed.analyzeIssue === true } : undefined,
           );
         } finally {
           inFlight.delete(id);
@@ -2949,6 +3076,14 @@ export function createDesktopServer(options: DesktopServerOptions = {}): Server 
               return;
             }
           }
+          if (pending.autofix === undefined && taskWorkspaces.isTaskSession(sessionId)) {
+            try {
+              await taskWorkspaces.terminalWorkingDirectory(sessionId);
+            } catch (error) {
+              sendTaskWorkspaceError(res, error);
+              return;
+            }
+          }
           const applyResult = await streamPlanApply(
             res,
             session,
@@ -2956,7 +3091,13 @@ export function createDesktopServer(options: DesktopServerOptions = {}): Server 
             controller,
             run,
             pending.autofix === undefined ? planApplyTimeoutMs : autofixTimeoutMs,
-            () => persistRunHistory(run),
+            async (validation) => {
+              await persistRunHistory(run).catch(() => undefined);
+              if (!validation || controller.signal.aborted || !taskWorkspaces.isTaskSession(sessionId)) return;
+              const directory = await taskWorkspaces.terminalWorkingDirectory(sessionId);
+              await taskValidationManager.compareApplied(sessionId, validation,
+                validationPolicyForSession(session), directory, reviewPaths(pending.review, directory));
+            },
           );
           stalePlanReview = applyResult.staleReview;
         } finally {
@@ -2968,6 +3109,7 @@ export function createDesktopServer(options: DesktopServerOptions = {}): Server 
           }
           if (stalePlanReview || (controller.signal.reason instanceof Error && controller.signal.reason.message === planApplyTimeoutMessage)) {
             pendingPlans.delete(key);
+            if (pending.baselineRequested) taskValidationManager.discardBaseline(sessionId);
           } else if (run.summary().status === "done" || pending.autofix !== undefined) {
             pendingPlans.delete(key);
           } else if (pendingPlans.get(key) === pending) {
@@ -3030,6 +3172,7 @@ export function createDesktopServer(options: DesktopServerOptions = {}): Server 
           return;
         }
         pendingPlans.delete(key);
+        if (pending.baselineRequested) taskValidationManager.discardBaseline(sessionId);
         pending.autofix?.stop();
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify({ ok: true, changeSetId, rejected: true }));
@@ -3363,6 +3506,7 @@ export function createDesktopServer(options: DesktopServerOptions = {}): Server 
   void scheduledTasks.tick("schedule");
 
   server.once("close", () => {
+    desktopRuns.close();
     taskValidationManager.closeAll();
     terminalManager.closeAll();
     for (const sessionId of sessions.keys()) {
@@ -3380,6 +3524,7 @@ const desktopCapabilityHeader = "x-dev-agent-capability";
 const desktopMutationMethods = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
 function requiresDesktopCapability(pathname: string, method: string | undefined): boolean {
+  if (isRunEndpoint(pathname) || pathname === "/api/project-memory" || pathname === "/api/model-routing") return true;
   if (method === undefined || !desktopMutationMethods.has(method.toUpperCase())) return false;
   return pathname.startsWith("/api/");
 }
@@ -3456,6 +3601,7 @@ async function streamChat(
   run: DesktopRunState,
   onComplete: () => Promise<void>,
   autofix?: { readonly loop: DesktopAutoFixLoop; readonly timeoutMs: number },
+  issue?: IssuePlanContext,
 ): Promise<void> {
   const onClose = (): void => {
     // `close` also fires after a normal end; only a real disconnect aborts.
@@ -3489,6 +3635,7 @@ async function streamChat(
       pendingPlans,
       sessionId,
       autofix: autofix?.loop,
+      missingManifest: issue?.missingManifest,
     });
     if (!prepared) {
       return;
@@ -3519,6 +3666,7 @@ async function streamChat(
       signal: controller.signal,
       runId: run.runId,
       mode,
+      ...(issue ? { issue } : {}),
       requestApproval: (prompt) => {
         const allowed = sessionAllowlist.get(sessionId);
         if (prompt.key && allowed?.has(prompt.key)) {
@@ -3581,7 +3729,7 @@ async function streamPlanApply(
   controller: AbortController,
   run: DesktopRunState,
   timeoutMs: number,
-  onComplete: () => Promise<void>,
+  onComplete: (validation?: ValidationResult) => Promise<void>,
 ): Promise<{ readonly staleReview: boolean }> {
   const onClose = (): void => {
     if (!res.writableEnded) {
@@ -3602,6 +3750,7 @@ async function streamPlanApply(
   let capped = false;
   let accepting = true;
   let staleReview = false;
+  let appliedValidation: ValidationResult | undefined;
   let validation: { changeSetId: string; status: string } | undefined;
   const emit = (event: StreamEvent) => {
     if (!accepting || (pending.autofix !== undefined && controller.signal.aborted && event.type !== "error") || capped || res.writableEnded || res.destroyed) {
@@ -3622,6 +3771,10 @@ async function streamPlanApply(
       }
       if (typeof prepared.data.status === "string") {
         validation = { changeSetId: prepared.data.changeSetId, status: prepared.data.status };
+        if (Array.isArray(prepared.data.checks) && typeof prepared.data.validationId === "string"
+          && validationStatuses.includes(prepared.data.status as ValidationStatus)) {
+          appliedValidation = prepared.data as unknown as ValidationResult;
+        }
       }
     }
     run.append(prepared);
@@ -3676,7 +3829,7 @@ async function streamPlanApply(
     res.off("close", onClose);
   }
 
-  await onComplete().catch(() => undefined);
+  await onComplete(!staleReview && run.summary().status === "done" ? appliedValidation : undefined).catch(() => undefined);
   if (!res.writableEnded) {
     res.end();
   }
@@ -3691,6 +3844,7 @@ function prepareStreamEvent(
     readonly pendingPlans: Map<string, PendingPlan>;
     readonly sessionId: string;
     readonly autofix?: DesktopAutoFixLoop;
+    readonly missingManifest?: boolean;
   },
 ): StreamEvent | undefined {
   if (event.type === "validation" && event.data.sessionId !== undefined && event.data.sessionId !== options.sessionId) {
@@ -3714,8 +3868,13 @@ function prepareStreamEvent(
     status: "ready",
     ...(options.autofix === undefined ? {} : { autofix: options.autofix }),
   });
+  // Keep the advisory separate from the review stored for Apply.
+  const missingTestManifest = options.missingManifest
+    && !review.files.some(file => /(?:^|[/\\])package\.json$/iu.test(file.path) && file.afterExists)
+    && review.files.some(file => /(?:^|[/\\])(?:readme|changelog|contributing)(?:\.[^/]+)?$|\.(?:mdx?|rst|txt)$/iu.test(file.path)
+      && /^\+(?!\+\+)[^\r\n]*\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test\b/imu.test(file.diff));
   return { type: "plan-review", data: {
-    review,
+    review: missingTestManifest ? { ...review, missingTestManifest: true } : review,
     ...(options.autofix === undefined ? {} : { autofix: { attempt: options.autofix.attempt, maxAttempts: options.autofix.maxAttempts } }),
   } };
 }
@@ -3899,7 +4058,12 @@ function validationPolicyForSession(session: DesktopChatSession): TaskValidation
   return policy === "fast" || policy === "default" || policy === "strict" ? policy : "unknown";
 }
 
+function reviewPaths(review: ChangeSetReview, directory: string): string[] {
+  return review.files.map(({ path }) => isAbsolute(path) ? relative(directory, path) : path);
+}
+
 function parseTaskValidationMode(value: unknown): TaskValidationMode | undefined {
+  if (value === "baseline") return "baseline";
   if (value === undefined || value === "all") return "all";
   return value === "failed" ? "failed" : undefined;
 }

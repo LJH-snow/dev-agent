@@ -24,13 +24,15 @@
     "@dev-agent/mcp": "workspace:*",
     "@dev-agent/model": "workspace:*",
     "@dev-agent/runtime-manager": "workspace:*",
-    "@dev-agent/tools": "workspace:*"
+    "@dev-agent/tools": "workspace:*",
+    "@jitl/quickjs-singlefile-mjs-release-sync": "0.32.0",
+    "quickjs-emscripten-core": "0.32.0"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "start": "node dist/index.js",
-    "test": "tsc -p tsconfig.json && tsc -p tsconfig.test.json && node --test --test-concurrency=1 tests-dist/*.test.js",
+    "test": "tsc -p tsconfig.json && tsc -p tsconfig.test.json && node --test --test-concurrency=1 --import ../../scripts/isolated-test-home.mjs tests-dist/*.test.js",
     "clean": "rm -rf dist tests-dist"
   },
   "devDependencies": {
