@@ -54,3 +54,8 @@ Baseline commit: `7e2abe2`.
 - Desktop: `/api/project-memory` supports `action: "edit"` with revision/confirmation/recall validation; Inspector row gains an Edit action that loads the saved note, requires fresh recall consent, and submits the reviewed revision.
 - Updated CLI/Desktop/root READMEs, Chinese README, architecture notes and i18n strings.
 - Verification: agent-core project-memory 22/22; CLI project-memory 7/7; Desktop project-intelligence + project-controls-ui 27/27; CLI package test and Desktop package test all passed; documentation contract 61/61.
+
+## Slice I — docs, roadmap and final verification
+- Updated README Roadmap item 83, `docs/CHANGELOG.md`, and `findings.md` residual items.
+- Final verification: `pnpm verify` — all 17 gate steps passed in ~160s; `git diff --check` clean; scoped status contains only this round's files.
+- All commits pushed to `codex/desktop-cli-workbench`: `ce9e86e`, `9a75def`, `7bc854e`, `27f20d0`, `8a801f1`, `90b92aa`, `9afc5c2`, `171c2a2`, plus this docs/ledger commit.

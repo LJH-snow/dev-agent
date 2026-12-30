@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-31（CLI/Desktop 启动性能、测试吞吐与项目记忆编辑）
+
+- CLI 启动继续懒加载工具子路径、ACP/workflow/doctor 模块，并为 `@dev-agent/tools` 增加轻量 subpath exports；`--version` 实测约 0.16s → 0.12s，index 导入约 115ms → 77–80ms，config 导入约 59ms → 4ms。
+- 新增 `scripts/app-test-runner.mjs` 分区契约测试、`DEV_AGENT_TEST_CONCURRENCY` 覆盖与事件屏障等待替换；CLI 包测试约 46s，完整 `pnpm test` 约 142s，完整 `pnpm verify` 通过。
+- 项目记忆：陈旧锁恢复通过 `.reaper` 串行化并清理陈旧 reaper，符号链接/目录锁不被跟随或删除；新增编辑能力 `:memory edit` 与 Desktop Edit 流程（保留 id/createdAt、校验 revision、默认清除召回授权，重新勾选后重新授权）。
+- 模型路由：路由档位预算拒绝统一为 `BudgetRefusal`，fallback/default/explicit 预估费用检查与测试补齐；标签脱敏与评测历史凭证校验继续收紧。
+- 编程评测：预算拒绝持久化为 failed 而非 completed，默认超时与文档一致为 90s；Desktop 新路由补充 nosniff/no-store 响应头。
+
 ## 2026-10-06（@agent_cli/cli 0.2.3 发布）
 
 - `@agent_cli/cli@0.2.3` 已发布到 npm 并成为 `latest`（registry 复核

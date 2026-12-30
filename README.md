@@ -869,3 +869,4 @@ the [CLI runtime observability spec](docs/cli-runtime-observability.md), [CLI TU
 80. ~~MCP concurrent reconnect single-flight guard~~ (done in workspace; release gated)
 81. ~~Managed runtime and Desktop project-surface hardening~~ (done; released in 0.1.7)
 82. ~~Lazy CLI startup loading, bounded parallel app tests and runtime hardening~~ (done)
+83. ~~Confirmed project memory editing across CLI and Desktop~~ (done)
