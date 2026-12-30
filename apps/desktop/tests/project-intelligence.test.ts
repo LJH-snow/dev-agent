@@ -133,6 +133,26 @@ test("approved project notes survive restart, travel to isolated tasks, and can 
   assert.deepEqual((await json("project-memory")).records, []);
 });
 
+test("editing a project note requires the current revision and resets recall unless reconfirmed", async t => {
+  const { request, json } = await fixture(t);
+  const added = await json("project-memory", { action: "add", content: "Old invoice policy", confirm: true, recall: true });
+  const id = added.records[0].id;
+  const revision = added.records[0].revision;
+  assert.equal((await request("project-memory", { action: "edit", id, revision, content: "New policy", confirm: true })).status, 400);
+  assert.equal((await request("project-memory", { action: "edit", id, revision, content: "New policy", confirm: true, recall: false, extra: true })).status, 400);
+  assert.equal((await request("project-memory", { action: "edit", id, revision: "old", content: "New policy", confirm: true, recall: false })).status, 409);
+  const edited = await json("project-memory", { action: "edit", id, revision, content: "New invoice policy", confirm: true, recall: false });
+  assert.equal(edited.records[0].id, id);
+  assert.equal(edited.records[0].content, "New invoice policy");
+  assert.equal(edited.records[0].recall, false);
+  assert.equal((await request("project-memory", { action: "edit", id, revision, content: "Stale policy", confirm: true, recall: false })).status, 409);
+  const reconfirmed = await json("project-memory", {
+    action: "edit", id, revision: edited.records[0].revision, content: "Newer invoice policy", confirm: true, recall: true,
+  });
+  assert.equal(reconfirmed.records[0].recall, true);
+  assert.equal(reconfirmed.records[0].content, "Newer invoice policy");
+});
+
 test("project extraction is offline and cannot save an edited or unconfirmed candidate", async t => {
   const { request, json, requests } = await fixture(t);
   const preview = await json("project-memory?suggest=1");

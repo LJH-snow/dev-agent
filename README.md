@@ -86,7 +86,7 @@ Choose **Repeat run** on a saved coding report to reproduce its settings. Deskto
 
 ## Project memory and model routing
 
-The CLI and Desktop share [confirmed project notes](apps/cli/README.md#confirmed-project-memory). Extract architecture, conventions and decisions locally, then approve individual notes for storage and optional recall. Configure [model routing](apps/cli/README.md#adaptive-model-routing-and-session-budgets) with named profiles to use different models for short, standard and complex requests. See the [two-model local example](configs/model-routing.local.example.json).
+The CLI and Desktop share [confirmed project notes](apps/cli/README.md#confirmed-project-memory). Extract architecture, conventions and decisions locally, then approve, edit or remove individual notes for storage and optional recall; editing requires fresh recall consent. Configure [model routing](apps/cli/README.md#adaptive-model-routing-and-session-budgets) with named profiles to use different models for short, standard and complex requests. See the [two-model local example](configs/model-routing.local.example.json).
 
 To favor measured performance on bug fixes, features or refactoring, enable **Inspector → Model routing → Use coding evaluations** or run `:route eval on`. This optional preference can favor a more expensive model within the configured budget. Use **Preview draft** or `dev-agent --preview-route "Fix checkout rounding" --json` to inspect the choice without calling a model. See [which comparisons qualify](evals/README.md#use-results-for-routing).
 

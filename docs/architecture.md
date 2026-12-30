@@ -96,7 +96,10 @@ dev-agent is an AI coding agent built as a pnpm monorepo with TypeScript package
   expire after a bounded interval and are broken through a serialized reaper
   lock that never follows links; grant updates are written before notes, and
   a malformed grant file fails closed to no approvals instead of blocking note
-  management. A separate user-owned grant binds
+  management. Notes can be edited after a revision check; an edit preserves
+  the id and creation time, updates the modification time, and invalidates the
+  old recall grant unless recall is explicitly reconfirmed for the new text.
+  A separate user-owned grant binds
   recall to the project, the notes file and the reviewed record. A project
   cannot enable recall by editing the version 1 JSON. Local suggestions
   carry a source location and expire after ten minutes. A source change

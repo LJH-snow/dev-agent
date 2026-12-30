@@ -32,6 +32,22 @@ test("parses bounded memory commands and slash aliases", () => {
     kind: "forget",
     id: "memory-1234",
   });
+  assert.deepEqual(
+    parseProjectMemoryCommand('/memory edit memory-1234 --source "team docs" --confidence high --category convention --context "Use pnpm test"'),
+    {
+      kind: "edit",
+      id: "memory-1234",
+      content: "Use pnpm test",
+      source: "team docs",
+      confidence: "high",
+      category: "convention",
+      contextEnabled: true,
+    },
+  );
+  assert.equal(parseProjectMemoryCommand(":memory edit memory-1234 --confidence extreme note"), undefined);
+  assert.equal(parseProjectMemoryCommand(":memory edit memory-1234 --category unknown note"), undefined);
+  assert.equal(parseProjectMemoryCommand(":memory edit ../outside note"), undefined);
+  assert.equal(parseProjectMemoryCommand(":memory edit memory-1234"), undefined);
   assert.equal(parseProjectMemoryCommand(":memory add --confidence extreme note"), undefined);
   assert.equal(parseProjectMemoryCommand(":memory forget ../outside"), undefined);
 });
@@ -180,4 +196,39 @@ test("CLI forget does not delete a note edited during the confirmation prompt", 
   });
   assert.equal(result.ok, false);
   assert.equal((await store.list())[0].content, "Changed by another process");
+});
+
+test("CLI edit requires confirmation, updates fields, and resets recall unless reconfirmed", async t => {
+  const projectRoot = await mkdtemp(join(tmpdir(), "project-memory-cli-edit-"));
+  t.after(() => rm(projectRoot, { recursive: true, force: true }));
+  const store = new ProjectMemoryStore({
+    projectRoot, filePath: join(projectRoot, "memory.json"), contextFilePath: join(projectRoot, "grants.json"),
+  });
+  const record = await store.add({ content: "Old cache policy", source: "docs", confidence: "low", contextEnabled: true });
+  const prompts: string[] = [];
+  let allow = false;
+  const run = (line: string) => executeProjectMemoryCommand(line, { store, confirm: async prompt => {
+    prompts.push(prompt); return allow;
+  } });
+  assert.equal((await run(`:memory edit ${record.id} --confidence high "New cache policy"`)).ok, false);
+  assert.equal((await store.list())[0]?.content, "Old cache policy");
+  allow = true;
+  const edited = await run(`:memory edit ${record.id} --source "team docs" --confidence high --category convention "New cache policy"`);
+  assert.equal(edited.ok, true);
+  assert.match(edited.message, /Updated project memory/);
+  assert.match(prompts.at(-1) ?? "", /New cache policy/);
+  const updated = (await store.list())[0]!;
+  assert.equal(updated.id, record.id);
+  assert.equal(updated.createdAt, record.createdAt);
+  assert.equal(updated.content, "New cache policy");
+  assert.equal(updated.source, "team docs");
+  assert.equal(updated.confidence, "high");
+  assert.equal(updated.category, "convention");
+  assert.equal(updated.contextEnabled === true, false);
+  assert.deepEqual(await store.recall("New cache policy"), []);
+  const reconfirmed = await run(`:memory edit ${record.id} --context "Reconfirmed cache policy"`);
+  assert.equal(reconfirmed.ok, true);
+  assert.deepEqual((await store.recall("Reconfirmed cache policy")).map(item => item.id), [record.id]);
+  assert.equal((await run(`:memory edit ${record.id} "api_key=secret-abcdef"`)).ok, false);
+  assert.equal((await run(":memory edit memory-00000000 note")).ok, false);
 });

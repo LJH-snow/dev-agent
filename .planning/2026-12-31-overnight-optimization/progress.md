@@ -47,3 +47,10 @@ Baseline commit: `7e2abe2`.
 - Added header assertions in `issue-workflow.test.ts` and `server.test.ts`.
 - Verification: Desktop package tests 592 parallel + 27 serial passed (85 files).
 - Residual risk: older non-new Desktop routes still use their existing header conventions; no public JSON field semantics changed.
+
+## Slice H — project memory editing (new feature)
+- `ProjectMemoryStore.update(id, input, expected?)`: preserves id/createdAt, updates updatedAt, validates safe/duplicate content, rejects stale revisions, and resets recall unless `contextEnabled: true` explicitly reconfirms it for the new text.
+- CLI: added `:memory edit <id> [--context] [--source ...] [--confidence ...] [--category ...] <note>` parsing/confirmation/execution with stale-review rejection.
+- Desktop: `/api/project-memory` supports `action: "edit"` with revision/confirmation/recall validation; Inspector row gains an Edit action that loads the saved note, requires fresh recall consent, and submits the reviewed revision.
+- Updated CLI/Desktop/root READMEs, Chinese README, architecture notes and i18n strings.
+- Verification: agent-core project-memory 22/22; CLI project-memory 7/7; Desktop project-intelligence + project-controls-ui 27/27; CLI package test and Desktop package test all passed; documentation contract 61/61.

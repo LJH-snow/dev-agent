@@ -1,6 +1,7 @@
 import {
   ProjectMemoryStore,
   ProjectMemorySuggestionError,
+  type ProjectMemoryCategory,
   type ProjectMemoryConfidence,
   type ProjectMemoryRecord,
 } from "@dev-agent/agent-core";
@@ -22,6 +23,9 @@ export type ProjectMemoryCommand =
   | { readonly kind: "search" | "recall"; readonly query: string }
   | { readonly kind: "suggest"; readonly text?: string }
   | { readonly kind: "accept"; readonly id: string; readonly contextEnabled: boolean }
+  | { readonly kind: "edit"; readonly id: string; readonly content: string;
+      readonly source?: string; readonly confidence?: ProjectMemoryConfidence;
+      readonly category?: ProjectMemoryCategory; readonly contextEnabled: boolean }
   | { readonly kind: "context"; readonly id: string; readonly enabled: boolean }
   | { readonly kind: "forget"; readonly id: string };
 
@@ -88,6 +92,42 @@ export function parseProjectMemoryCommand(value: string): ProjectMemoryCommand |
     if (!CANDIDATE_ID.test(id) || !(tokens.length === 3 || (tokens.length === 4 && tokens[3] === "--context"))) return undefined;
     return { kind: "accept", id, contextEnabled: tokens[3] === "--context" };
   }
+  if (action === "edit") {
+    if (!MEMORY_ID.test(id)) return undefined;
+    let source: string | undefined;
+    let confidence: ProjectMemoryConfidence | undefined;
+    let category: ProjectMemoryCategory | undefined;
+    let contextEnabled = false;
+    const content: string[] = [];
+    for (let index = 3; index < tokens.length; index++) {
+      const token = tokens[index]!;
+      if (token === "--context") {
+        contextEnabled = true;
+      } else if (token === "--source" || token === "--confidence" || token === "--category") {
+        const next = tokens[++index];
+        if (!next || next.startsWith("--")) return undefined;
+        if (token === "--source") source = next;
+        else if (token === "--confidence") {
+          if (next !== "low" && next !== "medium" && next !== "high") return undefined;
+          confidence = next;
+        } else {
+          if (next !== "architecture" && next !== "convention" && next !== "decision") return undefined;
+          category = next;
+        }
+      } else if (token.startsWith("--")) return undefined;
+      else content.push(token);
+    }
+    const note = content.join(" ").trim();
+    if (!note || note.length > 2000 || oneLine(note, 2000) !== note) return undefined;
+    if (source !== undefined && (!source.trim() || source.length > 120 || oneLine(source) !== source)) return undefined;
+    return {
+      kind: "edit", id, content: note,
+      ...(source === undefined ? {} : { source }),
+      ...(confidence === undefined ? {} : { confidence }),
+      ...(category === undefined ? {} : { category }),
+      contextEnabled,
+    };
+  }
   if (action === "context") {
     if (!MEMORY_ID.test(id) || tokens.length !== 4 || (tokens[3] !== "on" && tokens[3] !== "off")) return undefined;
     return { kind: "context", id, enabled: tokens[3] === "on" };
@@ -132,6 +172,7 @@ export async function executeProjectMemoryCommand(
       ok: false,
       message: "Usage: :memory · :memory suggest [text] · :memory accept <suggestion-id> [--context] · "
         + ":memory add [--context] [--source <source>] [--confidence low|medium|high] <note> · "
+        + ":memory edit <id> [--context] [--source <source>] [--confidence low|medium|high] [--category architecture|convention|decision] <note> · "
         + ":memory search <query> · :memory recall <query> · :memory context <id> on|off · :memory forget <id>",
     };
   }
@@ -163,6 +204,22 @@ export async function executeProjectMemoryCommand(
         if (!yes) return result(false, "Project memory not saved.");
         const saved = command.kind === "add" ? await store.add(command) : await store.accept(command.id, command.contextEnabled);
         return result(true, "Saved project memory " + saved.id + ".");
+      }
+      case "edit": {
+        const record = (await store.list()).find(r => r.id === command.id);
+        if (!record) return result(false, "Project memory was not found.");
+        const scope = command.contextEnabled ? " and allow it in model context" : " locally only";
+        const yes = await confirm("Update project memory " + record.id + scope + ': "' + oneLine(command.content, 2000) + '"?');
+        if (!yes) return result(false, "Project memory not updated.");
+        const saved = await store.update(command.id, {
+          content: command.content,
+          ...(command.source === undefined ? {} : { source: command.source }),
+          ...(command.confidence === undefined ? {} : { confidence: command.confidence }),
+          ...(command.category === undefined ? {} : { category: command.category }),
+          contextEnabled: command.contextEnabled,
+        }, record);
+        return result(true, "Updated project memory " + saved.id
+          + (record.contextEnabled && !command.contextEnabled ? ". Recall permission was cleared; enable it again if needed." : "."));
       }
       case "context":
       case "forget": {

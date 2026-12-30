@@ -225,6 +225,32 @@ test("a generic memory update rejection is reported as an error rather than stal
   assert.doesNotMatch(get("memory-status").text, /memory.stale|memory-update-rejected/);
 });
 
+test("editing a saved note fills the form, requires fresh recall consent and submits the reviewed revision", async () => {
+  const { get, state, writes } = await fixture((url, body) => {
+    if (url !== "/api/project-memory" || !body) return undefined;
+    if (body.action === "edit") return Response.json({
+      records: [{ ...record, content: body.content, recall: body.recall, revision: "edited" }],
+    });
+    return undefined;
+  });
+  state.allow = true;
+  const edit = get("memory-list").all("button").find(button => button.text.includes("memory.edit"));
+  assert.ok(edit);
+  await edit.emit("click");
+  assert.equal(get("memory-content").value, record.content);
+  assert.equal(get("memory-recall").checked, false);
+  assert.match(get("memory-status").text, /memory.editing/);
+  get("memory-content").value = "Updated focused tests";
+  await get("memory-content").emit("input");
+  await get("memory-form").emit("submit");
+  assert.deepEqual(writes(), [{
+    action: "edit", id: record.id, revision: record.revision, content: "Updated focused tests", recall: false, confirm: true,
+  }]);
+  assert.match(state.confirmations.at(-1) ?? "", /memory.confirm.edit/);
+  assert.equal(get("memory-content").value, "");
+  assert.match(get("memory-list").text, /Updated focused tests/);
+});
+
 test("the browser attaches the capability only to protected same-origin reads and existing mutations", async () => {
   const window = {
     location: new URL("http://127.0.0.1:5050"),

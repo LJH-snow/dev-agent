@@ -366,3 +366,34 @@ test("grant write failures keep notes and context state intact", {
   }
   assert.deepEqual((await store.recall("SQLite")).map(record => record.id), [note.id]);
 });
+
+test("editing preserves identity, rejects stale/duplicate/unsafe input and resets recall unless reconfirmed", async t => {
+  const { store, filePath } = await fixture(t);
+  const first = await store.add({
+    content: "Old cache policy", source: "docs", confidence: "low", contextEnabled: true,
+  });
+  const second = await store.add({ content: "Other policy" });
+  const updated = await store.update(first.id, {
+    content: "New cache policy", source: "team", confidence: "high", category: "convention",
+  }, first);
+  assert.equal(updated.id, first.id);
+  assert.equal(updated.createdAt, first.createdAt);
+  assert.ok(updated.updatedAt >= first.updatedAt);
+  assert.equal(updated.content, "New cache policy");
+  assert.equal(updated.source, "team");
+  assert.equal(updated.confidence, "high");
+  assert.equal(updated.category, "convention");
+  assert.equal(updated.contextEnabled === true, false);
+  assert.deepEqual(await store.recall("cache policy"), []);
+  const saved = JSON.parse(await readFile(filePath, "utf8"));
+  assert.equal(saved.records[0].content, "New cache policy");
+  await assert.rejects(store.update(first.id, { content: "Another policy" }, first), /changed/);
+  await assert.rejects(store.update(second.id, { content: "New cache policy" }, second), /already exists/);
+  await assert.rejects(store.update(second.id, { content: "api_key=secret-value" }, second), /Unsafe/);
+  await assert.rejects(store.update("memory-00000000", { content: "Missing policy" }), /removed or changed/);
+  const reconfirmed = await store.update(first.id, {
+    content: "Newer cache policy", contextEnabled: true,
+  }, updated);
+  assert.equal(reconfirmed.contextEnabled, true);
+  assert.deepEqual((await store.recall("cache policy")).map(record => record.id), [first.id]);
+});

@@ -36,6 +36,14 @@ export interface ProjectMemoryRecord extends ProjectMemoryAddInput {
   readonly hiddenRevision?: string;
 }
 
+export interface ProjectMemoryUpdateInput {
+  readonly content: string;
+  readonly source?: string;
+  readonly confidence?: ProjectMemoryConfidence;
+  readonly category?: ProjectMemoryCategory;
+  readonly contextEnabled?: boolean;
+}
+
 export interface ProjectMemorySuggestion {
   readonly id: string;
   readonly content: string;
@@ -444,7 +452,7 @@ export class ProjectMemoryStore {
     }
   }
 
-  private update<T>(mutate: (records: ProjectMemoryRecord[]) => T): Promise<T> {
+  private mutate<T>(mutate: (records: ProjectMemoryRecord[]) => T): Promise<T> {
     return withLock(this.path, async () => {
       const records = await this.read();
       const approved = () => records.filter(r => r.contextEnabled).map(r => this.fingerprint(r));
@@ -462,6 +470,37 @@ export class ProjectMemoryStore {
         await writeLocal(this.path, { version: 1, records: notes });
       }
       return result;
+    });
+  }
+
+  async update(
+    id: string,
+    input: ProjectMemoryUpdateInput,
+    expected?: ProjectMemoryRecord
+  ): Promise<ProjectMemoryRecord> {
+    return this.mutate(records => {
+      const index = records.findIndex(record => record.id === id);
+      const record = records[index];
+      if (!record || (expected && !this.matchesReview(record, expected))) {
+        throw new Error("Project memory was removed or changed.");
+      }
+      const updated = parseRecord({
+        ...record,
+        content: typeof input.content === "string" ? input.content.trim() : input.content,
+        ...(input.source === undefined ? {} : { source: typeof input.source === "string" ? input.source.trim() : input.source }),
+        ...(input.confidence === undefined ? {} : { confidence: input.confidence }),
+        ...(input.category === undefined ? {} : { category: input.category }),
+        updatedAt: new Date().toISOString(),
+      });
+      if (!safeRecord(updated)) throw new Error("Unsafe project memory content or source.");
+      if (records.some((candidate, candidateIndex) =>
+        candidateIndex !== index && noteKey(candidate.content) === noteKey(updated.content))) {
+        throw new Error("Project memory already exists.");
+      }
+      // Any edit invalidates the old approval fingerprint. Recall is restored
+      // only when the caller explicitly reconfirms it for the new content.
+      records[index] = input.contextEnabled === true ? { ...updated, contextEnabled: true } : updated;
+      return this.visibleRecord(records[index]!);
     });
   }
 
@@ -483,7 +522,7 @@ export class ProjectMemoryStore {
     });
     if (!safeRecord(record)) throw new Error("Unsafe project memory content or source.");
     const saved = input.contextEnabled === true ? { ...record, contextEnabled: true } : record;
-    return this.update(records => {
+    return this.mutate(records => {
       if (records.some(r => noteKey(r.content) === noteKey(record.content))) throw new Error("Project memory already exists.");
       records.push(saved);
       if (records.length > this.limit) records.splice(0, records.length - this.limit);
@@ -492,7 +531,7 @@ export class ProjectMemoryStore {
   }
 
   setContext(id: string, enabled: boolean, expected?: ProjectMemoryRecord): Promise<ProjectMemoryRecord> {
-    return this.update(records => {
+    return this.mutate(records => {
       const index = records.findIndex(r => r.id === id);
       const record = records[index];
       if (!record || (expected && !this.matchesReview(record, expected))) {
@@ -506,7 +545,7 @@ export class ProjectMemoryStore {
   }
 
   forget(id: string, expected?: ProjectMemoryRecord): Promise<boolean> {
-    return this.update(records => {
+    return this.mutate(records => {
       const index = records.findIndex(r => r.id === id);
       if (index < 0) return false;
       if (expected && !this.matchesReview(records[index]!, expected)) {

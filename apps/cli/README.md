@@ -887,6 +887,7 @@ Project-scoped memory is explicit and separate from the conversation transcript:
 :memory accept <suggestion-id> --context
 :memory add --source "team docs" --confidence high "Run focused tests before the full suite"
 :memory add --context "Use Vitest for checkout integration tests"
+:memory edit <memory-id> [--context] [--source <source>] [--confidence low|medium|high] [--category architecture|convention|decision] "Updated note text"
 :memory search "focused tests"
 :memory recall checkout
 :memory context <memory-id> on
@@ -898,11 +899,15 @@ Suggestions are generated locally from an optional text snippet or from README.m
 
 Notes remain local unless you explicitly choose `--context` or enable a saved note. Only an exact `y` or `yes` confirms a CLI change. The `recall` command previews relevant enabled notes without calling the model. Relevance uses English tokens and Chinese character pairs with confidence and recency as tie breakers. At most five entries and 4 KiB of reference text accompany one user turn. A model can quote what it sees, so responses may contain details from notes.
 
-The slash aliases are accepted. Listing and searching are read-only. Adding or
-forgetting a record asks for confirmation; each saved record has a bounded note,
-source, confidence (`low`, `medium`, or `high`), creation time, update time, and
-a short opaque id. Notes are redacted for credential-shaped values before they
-are stored or displayed, and the store never saves raw tool output or the full
+The slash aliases are accepted. Listing and searching are read-only. Adding,
+editing, or forgetting a record asks for confirmation; editing preserves the id
+and creation time, updates the modification time, rejects duplicates or stale
+reviewed revisions, and clears recall permission unless `--context` explicitly
+reconfirms it for the new text. Each saved record has a bounded note, source,
+confidence (`low`, `medium`, or `high`), optional category, creation time,
+update time, and a short opaque id. Notes are redacted for credential-shaped
+values before they are stored or displayed, and the store never saves raw tool
+output or the full
 conversation prompt. By default the store is kept in the user state directory
 under a project hash; `--project-state` stores it at
 `.dev-agent/project-memory.json`, and `DEV_AGENT_PROJECT_MEMORY_FILE` can select

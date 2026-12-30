@@ -35,6 +35,17 @@ export async function projectMemoryRequest(store: ProjectMemoryStore, url: URL, 
           }
           await store.accept(id, recall === true);
           break;
+        case "edit": {
+          if (!only(body, ["action", "confirm", "id", "revision", "content", "recall"])
+            || typeof id !== "string" || id.length > 96 || typeof body.revision !== "string"
+            || typeof body.content !== "string" || !body.content.trim() || body.content.length > 2000) {
+            return error(400, "invalid-note");
+          }
+          const current = (await store.list()).find(item => item.id === id);
+          if (!current || revision(current) !== body.revision) return error(409, "stale-memory");
+          await store.update(id, { content: body.content, contextEnabled: recall === true }, current);
+          break;
+        }
         case "recall":
         case "forget": {
           const fields = ["action", "confirm", "id", "revision"];

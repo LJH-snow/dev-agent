@@ -100,7 +100,7 @@ pnpm eval:code --compare BASE_ID,NEW_ID --require-no-regressions --json
 
 ### 项目长期记忆
 
-在右侧检查器展开「项目记忆」，点击「从项目中提炼建议」。系统在本机读取 README.md、AGENTS.md、docs/architecture.md 和 docs/adr 中的 Markdown，按架构、约定、决策分类，显示出处和置信度。逐条确认后才会保存。
+在右侧检查器展开「项目记忆」，点击「从项目中提炼建议」。系统在本机读取 README.md、AGENTS.md、docs/architecture.md 和 docs/adr 中的 Markdown，按架构、约定、决策分类，显示出处和置信度。逐条确认后才会保存。已保存的条目可以编辑：编辑会保留原 ID、校验已审阅的版本，并在未重新确认时关闭召回授权。
 
 默认仅保存在本地。勾选「允许召回」并确认后，相关问题才会把该条记忆发送给当轮选中的模型。可随时关闭召回或删除。新会话与同项目的隔离工作树共用这些记录。旧版笔记需要重新授权才能参与召回。
 
@@ -108,6 +108,7 @@ pnpm eval:code --compare BASE_ID,NEW_ID --require-no-regressions --json
 :memory suggest
 :memory accept <建议ID> --context
 :memory add --context "发票模块的回归测试必须使用海棠测试集。"
+:memory edit <记忆ID> --context "发票模块的回归测试必须使用海棠测试集。"
 :memory recall 发票
 :memory context <记忆ID> off
 :memory forget <记忆ID>

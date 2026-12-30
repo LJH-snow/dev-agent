@@ -74,6 +74,7 @@ export function createProjectControls({
   let memoryBusy = false;
   let switching = false;
   let records;
+  let editing;
   let suggestions = [];
   let memoryStatus = "";
   let route;
@@ -123,6 +124,14 @@ export function createProjectControls({
       el.disabled = memoryBusy;
       el.addEventListener("click", () => {
         if (version !== memoryRequest) return;
+        if (action === "edit") {
+          editing = { id: item.id, revision: item.revision };
+          content.value = item.content;
+          node("memory-recall").checked = false;
+          memoryStatus = "editing";
+          renderMemory();
+          return;
+        }
         const body = { action, id: item.id };
         if (!candidate) body.revision = item.revision;
         if (action === "accept") body.recall = item.recall;
@@ -146,6 +155,7 @@ export function createProjectControls({
       const badge = make("span", t("memory.recalled"), "project-recalled");
       recalled.set(item.id, badge);
       row.append(badge);
+      button("edit", "edit");
       button(item.recall ? "disable" : "enable", "recall");
       button("forget", "forget", "project-delete");
     }
@@ -171,6 +181,7 @@ export function createProjectControls({
     node("memory-count").textContent = records ? t("memory.count", { count: records.length }) : "—";
     node("memory-status").textContent = memoryStatus ? t("memory." + memoryStatus) : "";
     node("memory-status").dataset.error = String(memoryStatus === "error" || memoryStatus === "stale");
+    node("memory-add").textContent = t(editing ? "memory.update" : "memory.add");
     node("memory-add").disabled = !canAdd();
     for (const el of [content, node("memory-recall"), node("memory-suggest"), node("memory-refresh"), node("memory-dismiss")]) {
       el.disabled = !active || memoryBusy;
@@ -186,6 +197,11 @@ export function createProjectControls({
     const id = ++memoryRequest;
     const current = () => id === memoryRequest && active === getSessionId();
     memoryBusy = true;
+    if (!change && editing) {
+      editing = undefined;
+      content.value = "";
+      node("memory-recall").checked = false;
+    }
     memoryStatus = change ? "" : suggest ? "extracting" : "loading";
     if (suggest) suggestions = [];
     renderMemory();
@@ -204,10 +220,11 @@ export function createProjectControls({
       if (suggest) suggestions = entries(response.suggestions, false);
       records = next;
       if (change?.action === "accept") suggestions = suggestions.filter(item => item.id !== change.id);
-      if (change?.action === "accept" || change?.action === "add") search.value = "";
-      if (change?.action === "add") {
+      if (change?.action === "accept" || change?.action === "add" || change?.action === "edit") search.value = "";
+      if (change?.action === "add" || change?.action === "edit") {
         content.value = "";
         node("memory-recall").checked = false;
+        editing = undefined;
       }
       memoryStatus = change ? "updated" : suggest && !suggestions.length ? "none" : "";
     } catch (error) {
@@ -422,6 +439,7 @@ export function createProjectControls({
     routeRequest++;
     clearPreview();
     records = route = undefined;
+    editing = undefined;
     suggestions = [];
     switching = memoryBusy = false;
     content.value = search.value = memoryStatus = routeStatus = "";
@@ -434,7 +452,11 @@ export function createProjectControls({
   content.addEventListener("input", () => { node("memory-add").disabled = !canAdd(); });
   node("memory-form").addEventListener("submit", event => {
     event.preventDefault();
-    if (canAdd()) return memory({ action: "add", content: content.value.trim(), recall: node("memory-recall").checked }, content.value.trim());
+    if (!canAdd()) return;
+    const change = editing
+      ? { action: "edit", id: editing.id, revision: editing.revision, content: content.value.trim(), recall: node("memory-recall").checked }
+      : { action: "add", content: content.value.trim(), recall: node("memory-recall").checked };
+    return memory(change, content.value.trim());
   });
   node("memory-refresh").addEventListener("click", () => memory());
   node("memory-suggest").addEventListener("click", () => memory(undefined, "", true));

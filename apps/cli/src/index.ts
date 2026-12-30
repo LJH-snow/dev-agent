@@ -5192,7 +5192,7 @@ async function interactive(
           });
         } else {
           console.log(
-            "Commands: :help, :clear, :model, :project [refresh], :instructions [refresh], :mode fast|balanced|deep, :route [auto|manual|eval on|eval off|preview <prompt>], :budget [tokens|cost|duration], :bench [prompt], :history [count], :plan <request>, :team <request>, :apply, :trace, :tasks, :task <id>, :agents, :agent <id>, :extensions, :extension <id>, :validate <changeSetId>, :autofix [1-3], :autofix review, :autofix apply, :autofix discard, :branch [create <name>], :commit [--all] <message>, :push [remote] [branch], :pr [--base <branch>] <title>, :memory [suggest|accept|add|context|search|recall|forget], :security, :marketplace [list|search|install|disable|enable], :cleanup ..., exit, quit"
+            "Commands: :help, :clear, :model, :project [refresh], :instructions [refresh], :mode fast|balanced|deep, :route [auto|manual|eval on|eval off|preview <prompt>], :budget [tokens|cost|duration], :bench [prompt], :history [count], :plan <request>, :team <request>, :apply, :trace, :tasks, :task <id>, :agents, :agent <id>, :extensions, :extension <id>, :validate <changeSetId>, :autofix [1-3], :autofix review, :autofix apply, :autofix discard, :branch [create <name>], :commit [--all] <message>, :push [remote] [branch], :pr [--base <branch>] <title>, :memory [suggest|accept|add|edit|context|search|recall|forget], :security, :marketplace [list|search|install|disable|enable], :cleanup ..., exit, quit"
           );
         }
         continue;
