@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { ModelProvider } from "@dev-agent/model";
 
 const solutions: Record<string, string> = {
@@ -349,3 +352,32 @@ test("a local budget refusal aborts the evaluation instead of becoming a provide
   assert.equal(calls, 1);
   assert.equal(budget.snapshot().requests, 1);
 });
+
+test("a mid-run budget refusal persists a failed evaluation that never becomes routing evidence", async t => {
+  const { startEvaluation } = await import("../dist/evaluation-runs.js");
+  const { SessionModelBudget } = await import("@dev-agent/model");
+  const { evaluationHistory, projectEvaluationReader } = await import("@dev-agent/agent-core");
+  const root = await mkdtemp(join(tmpdir(), "dev-agent-eval-budget-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const budget = new SessionModelBudget({ maxTokens: 5 });
+  const provider = budget.wrap(providerFrom(async () => answer(solutions["merge-ranges"]!)));
+  const history = evaluationHistory(root);
+  const { run, saved } = await startEvaluation(
+    history,
+    { models: [{ id: "default", label: "ollama/local", provider }], serial: true },
+    ["merge-ranges", "cart-total"],
+    1,
+  ).promise;
+  assert.equal(run.status, "failed");
+  assert.equal(saved, true);
+  assert.equal(run.models[0]?.report.status, "failed");
+  assert.equal(run.models[0]?.report.results.length, 1);
+  const stored = await history.list();
+  assert.equal(stored.length, 1);
+  assert.equal(stored[0]?.status, "failed");
+  assert.deepEqual(await projectEvaluationReader(root)("bugfix", "balanced"), []);
+});
+
+function providerFrom(chat: ModelProvider["chat"]): ModelProvider {
+  return { id: "ollama", model: "local", chat };
+}

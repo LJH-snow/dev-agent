@@ -35,3 +35,8 @@ Baseline commit: `7e2abe2`.
 - Added tests for BudgetRefusal identity on unpriced/over-ceiling tiers, allowed priced default/explicit/fallback calls, and time-budget refusals not poisoning routing history.
 - Documented default/explicit/fallback estimated cost checks and budget-error semantics in `apps/cli/README.md`.
 - Verification: model package 127/127 tests passed.
+
+## Slice F — coding evaluation and history integrity
+- Added regression test that a mid-run `BudgetRefusal` in `startEvaluation` persists a `failed` run, keeps only completed cases, and is ignored by `projectEvaluationReader`.
+- Documented that local budget refusals stop runs as failed and are never routing evidence in `evals/README.md`.
+- Verification: Desktop coding-eval tests 21/21 passed.
