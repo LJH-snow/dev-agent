@@ -72,3 +72,8 @@ Baseline commit: `7e2abe2`.
 - CLI human run summaries and `--compare` output now print category breakdown lines; JSON comparison gains additive `categories`.
 - Added unit tests for summary/formatting/comparison and CLI human output assertions; updated `evals/README.md`.
 - Verification: Desktop package tests passed (86 files, 596 parallel + 27 serial); focused CLI coding-eval tests 3/3.
+
+## Continuation Slice L — final docs and verification
+- Updated Roadmap item 84 and CHANGELOG continuation entry.
+- Final verification: `pnpm verify` — all 17 gate steps passed in ~135s; `git diff --check` clean; scoped status contains only this round's files.
+- Pushed continuation commits: `321058d`, `8717881`, plus this docs/ledger commit.

@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-31（续：CLI 参数模块、评测分类聚合与最终验证）
+
+- 将 CLI 显式命令解析、flag 校验、A2A/executor 参数辅助逻辑提取到 `apps/cli/src/cli-args.ts`，`apps/cli/src/index.ts` 约 7628 行（本轮起点 8241 行），并保留 `validateCliArgs` 导出与直接模块测试。
+- 编程评测新增 `apps/desktop/src/evaluation-summary.ts`：按模型与 `bugfix`/`feature`/`refactor` 聚合通过数、首轮通过、未判定、回归、尝试次数、耗时与 Token；CLI 人类输出在运行摘要和对比中显示分类明细，对比 JSON 增加兼容的 `categories` 字段，不改变存储报告字段和路由判定。
+- 更新文档、架构说明与计划账本；最终完整 `pnpm verify` 通过。
+
 ## 2026-12-31（CLI/Desktop 启动性能、测试吞吐与项目记忆编辑）
 
 - CLI 启动继续懒加载工具子路径、ACP/workflow/doctor 模块，并为 `@dev-agent/tools` 增加轻量 subpath exports；`--version` 实测约 0.16s → 0.12s，index 导入约 115ms → 77–80ms，config 导入约 59ms → 4ms。
