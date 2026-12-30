@@ -11,7 +11,7 @@ import {
   resolveValidationPolicy as resolveSharedValidationPolicy,
   type ValidationPolicy,
   type ValidationPolicySettings,
-} from "@dev-agent/tools";
+} from "@dev-agent/tools/validation-policy";
 
 export interface SpecialistAgentBudgetConfig {
   readonly maxTurns?: number;

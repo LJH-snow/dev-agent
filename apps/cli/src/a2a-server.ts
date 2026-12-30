@@ -27,10 +27,8 @@ import {
 } from "@dev-agent/agent-core";
 import { isSandboxExecutor, type Executor } from "@dev-agent/executor";
 import type { ModelProvider } from "@dev-agent/model";
-import {
-  createBuiltInToolSandboxProfile,
-  FilesystemTool,
-} from "@dev-agent/tools";
+import { FilesystemTool } from "@dev-agent/tools/filesystem";
+import { createBuiltInToolSandboxProfile } from "@dev-agent/tools/sandbox-profile";
 import type { ApprovalMode } from "./config.js";
 import type { ProjectContextManager } from "./project-context.js";
 

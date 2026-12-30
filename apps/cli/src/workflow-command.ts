@@ -1,7 +1,7 @@
 import { chmod, mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 
-import { FilesystemTool, type FilesystemMutationInput } from "@dev-agent/tools";
+import { FilesystemTool, type FilesystemMutationInput } from "@dev-agent/tools/filesystem";
 import {
   applyPlan,
   createPlan,

@@ -10,9 +10,35 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./validation-policy": {
+      "types": "./dist/validation-policy.d.ts",
+      "import": "./dist/validation-policy.js"
+    },
+    "./validation-plan": {
+      "types": "./dist/validation-plan.d.ts",
+      "import": "./dist/validation-plan.js"
+    },
+    "./validation-runner": {
+      "types": "./dist/validation-runner.d.ts",
+      "import": "./dist/validation-runner.js"
+    },
+    "./filesystem": {
+      "types": "./dist/filesystem.d.ts",
+      "import": "./dist/filesystem.js"
+    },
+    "./sandbox-profile": {
+      "types": "./dist/sandbox-profile.d.ts",
+      "import": "./dist/sandbox-profile.js"
+    },
+    "./create-default-tools": {
+      "types": "./dist/create-default-tools.d.ts",
+      "import": "./dist/create-default-tools.js"
     }
   },
-  "files": ["dist"],
+  "files": [
+    "dist"
+  ],
   "dependencies": {
     "@dev-agent/agent-core": "workspace:*",
     "@dev-agent/code-intelligence": "workspace:*",

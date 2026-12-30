@@ -28,11 +28,11 @@ import {
 } from "@dev-agent/agent-core";
 import { assertWorkingDirectory, isSandboxExecutor, type Executor } from "@dev-agent/executor";
 import type { ChatUsage, ModelProvider } from "@dev-agent/model";
+import { FilesystemTool } from "@dev-agent/tools/filesystem";
 import {
   createBuiltInToolSandboxProfile,
   expandBuiltInToolSandboxProfile,
-  FilesystemTool,
-} from "@dev-agent/tools";
+} from "@dev-agent/tools/sandbox-profile";
 import type { ApprovalMode } from "./config.js";
 import type { ProjectContextManager } from "./project-context.js";
 import { redactSensitiveText, sanitizeTerminalText } from "./tui-renderer.js";

@@ -218,6 +218,10 @@ dev-agent is an AI coding agent built as a pnpm monorepo with TypeScript package
 ### `packages/tools`
 - `AgentToolRegistry` for registering and looking up tools.
 - Built-in tools: filesystem, shell, git, code-search.
+- Lightweight subpath exports (`validation-policy`, `validation-plan`,
+  `validation-runner`, `filesystem`, `sandbox-profile`, `create-default-tools`)
+  let the CLI load validation policy or filesystem helpers without loading the
+  entire tool registry and compiler-backed search stack.
 - The `search` tool passes its query after a `--` separator, so a query such as
   `--files` or `--pre=…` is a literal ripgrep pattern rather than an option the
   model can reach.
@@ -462,6 +466,8 @@ dev-agent is an AI coding agent built as a pnpm monorepo with TypeScript package
   interactive TTY renderer; pipes and other non-rich modes retain their
   line-oriented contracts. Ink, React and the Ink application load lazily when
   that renderer mounts; `StreamingRun` lives in `apps/cli/src/streaming-run.ts`.
+  ACP, workflow and doctor modules are likewise imported only by their command
+  paths, and tool imports use the package's lightweight subpath exports.
 - `:team <request>` uses the CLI Git worktree provider and collaborative
   execution. `:team plan <request>` remains read-only; `:team apply` is the
   explicit, user-confirmed merge boundary. Ink renders task status,

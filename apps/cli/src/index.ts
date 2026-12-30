@@ -133,7 +133,6 @@ import {
 } from "./config.js";
 import { buildMcpSystemPromptSupplement } from "./mcp-system-prompt.js";
 import type { McpResourceLine, McpPromptLine } from "./mcp-system-prompt.js";
-import { printDoctorReport, probeRustBinary, runDoctor } from "./doctor.js";
 import { executeConfigCommand, formatConfigCommandResult } from "./config-command.js";
 import { initializeProject } from "./project-init.js";
 import {
@@ -144,9 +143,7 @@ import {
   resolveManagedRuntimeStatus,
 } from "./runtime-command.js";
 import { resolveExecutorSelection, type ExecutorPreference } from "./runtime-selection.js";
-import { executeWorkflowCommand } from "./workflow-command.js";
 import { createNonInteractiveController, EXIT_CODES } from "./non-interactive.js";
-import { runAcpServer } from "./acp-server.js";
 import type { InkSuspendTerminal } from "./ink/app.js";
 import { createRenderMetricsLifecycle } from "./ink/render-metrics.js";
 import { alternateScreenEnabled } from "./ink/alternate-screen.js";
@@ -308,15 +305,12 @@ import {
   describeSpeedModeSupport,
   type PriceTable,
 } from "@dev-agent/model";
+import { FilesystemTool } from "@dev-agent/tools/filesystem";
 import {
-  createDefaultTools,
   createBuiltInToolSandboxProfile,
   expandBuiltInToolSandboxProfile,
-  createValidationRunner,
-  deriveValidationPlan,
-  FilesystemTool,
-  type ValidationPolicy,
-} from "@dev-agent/tools";
+} from "@dev-agent/tools/sandbox-profile";
+import type { ValidationPolicy } from "@dev-agent/tools/validation-policy";
 
 const packageMetadata = createRequire(import.meta.url)("../package.json") as { version?: string };
 const version = packageMetadata.version ?? "0.0.0";
@@ -1164,6 +1158,7 @@ async function runExplicitCliCommand(
   if (command.kind === "workflow") {
     const sessionValue = flagValue(args, "--session");
     const sessionId = normalizeSessionId(sessionValue ?? "default");
+    const { executeWorkflowCommand } = await import("./workflow-command.js");
     const execution = await executeWorkflowCommand({
       command: command.action,
       args,
@@ -1673,6 +1668,7 @@ export async function main(argv: string[], options: CliMainOptions = {}): Promis
   }
 
   if (args.includes("--doctor")) {
+    const { printDoctorReport, runDoctor } = await import("./doctor.js");
     const config = loadConfig(configPath, process.env, workingDirectory, projectState);
     const report = await runDoctor({
       providerId: resolveProviderId(config),
@@ -1976,11 +1972,12 @@ export async function main(argv: string[], options: CliMainOptions = {}): Promis
     });
     collaborationWorkspaces = activeCollaborationWorkspaces;
     const tools = new AgentToolRegistry();
+    const { createDefaultTools } = await import("@dev-agent/tools/create-default-tools");
     for (const tool of createDefaultTools(executor)) {
       tools.register(tool);
     }
     const filesystem = tools.get("filesystem");
-    const validation = createCliValidationAdapter(executor, resolveValidationPolicy(config));
+    const validation = await createCliValidationAdapter(executor, resolveValidationPolicy(config));
     const approval = buildApprovalPolicy(
       approvalMode,
       questionBox,
@@ -2169,6 +2166,7 @@ export async function main(argv: string[], options: CliMainOptions = {}): Promis
       return;
     }
     if (args.includes("--acp")) {
+      const { runAcpServer } = await import("./acp-server.js");
       await runAcpServer({
         name: "dev-agent",
         version,
@@ -2766,6 +2764,7 @@ async function runMcpServer(options: {
   readonly approvalConfig: CompiledApprovalConfig;
 }): Promise<void> {
   const executor = createExecutor({ rustBinaryPath: options.rustBinaryPath });
+  const { createDefaultTools } = await import("@dev-agent/tools/create-default-tools");
   const tools = createDefaultTools(executor);
   const filesystem = tools.find(
     (tool): tool is FilesystemTool => tool instanceof FilesystemTool
@@ -3209,6 +3208,7 @@ async function checkRust(rustBinaryPath: string | undefined): Promise<void> {
   }
 
   try {
+    const { probeRustBinary } = await import("./doctor.js");
     const healthCheck = await probeRustBinary(path);
     console.log(`Rust executor binary: ${safeTerminalText(path)}`);
     console.log(`Runtime version: ${safeTerminalText(healthCheck.runtimeVersion)}`);
@@ -7035,10 +7035,14 @@ function promptCost(result: AgentContext, model: string | undefined, options?: U
   return result.usage && model !== undefined ? estimateCost(result.usage, model, options?.pricing) : undefined;
 }
 
-function createCliValidationAdapter(
+async function createCliValidationAdapter(
   executor: ReturnType<typeof createExecutor>,
   policy: ValidationPolicy = "default"
-): ValidationAdapter {
+): Promise<ValidationAdapter> {
+  const [{ createValidationRunner }, { deriveValidationPlan }] = await Promise.all([
+    import("@dev-agent/tools/validation-runner"),
+    import("@dev-agent/tools/validation-plan"),
+  ]);
   const runner = createValidationRunner(executor);
   return {
     prepare: (review, context, options) =>
