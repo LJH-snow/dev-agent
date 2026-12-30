@@ -109,15 +109,17 @@ async function startRequestCaptureProvider(): Promise<{
 }
 
 /** Accepts the request and never answers, so a run stays in flight. */
-async function startHangingProvider(): Promise<{ baseUrl: string; close: () => Promise<void> }> {
+async function startHangingProvider(): Promise<{ baseUrl: string; close: () => Promise<void>; requested: () => boolean }> {
+  let requestSeen = false;
   const server = createServer((req) => {
     req.on("data", () => {});
     req.on("end", () => {
+      requestSeen = true;
       // Intentionally no response; the socket is dropped on closeServer().
     });
   });
   const baseUrl = await listen(server);
-  return { baseUrl, close: () => closeServer(server) };
+  return { baseUrl, close: () => closeServer(server), requested: () => requestSeen };
 }
 
 interface InteractiveOptions {
@@ -733,7 +735,7 @@ test("Ctrl-C aborts a run that is in flight", async () => {
     try {
       await waitForReady(child, () => stdout);
       child.stdin?.write("hello\n");
-      await new Promise((resolve) => setTimeout(resolve, 600));
+      await waitFor(() => provider.requested(), 4000);
 
       const started = Date.now();
       child.kill("SIGINT");

@@ -2,16 +2,26 @@ import { spawn } from "node:child_process";
 import { readdir } from "node:fs/promises";
 import { availableParallelism } from "node:os";
 import { basename, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
 // Files with real-time waits, PTY scripts or nested workspace commands keep
 // their dedicated sequential lane. Everything else is isolated per file via
 // the preloaded test home and can run with bounded parallelism.
-const SERIAL_TEST_FILES = new Set([
+export const SERIAL_TEST_FILES = new Set([
   "chat-session-e2e.test.js",
   "ink-app.test.js",
   "interactive.test.js",
   "task-baseline.test.js",
 ]);
+
+/** Deterministic exhaustive partition: every test file belongs to exactly one lane. */
+export function partitionTestFiles(files) {
+  const sorted = [...files].sort();
+  return {
+    serial: sorted.filter((file) => SERIAL_TEST_FILES.has(basename(file))),
+    parallel: sorted.filter((file) => !SERIAL_TEST_FILES.has(basename(file))),
+  };
+}
 
 function parseArgs(argv) {
   let directory;
@@ -77,11 +87,14 @@ async function main() {
     throw new Error(`no compiled test files found in ${testDirectory}`);
   }
 
-  const serial = files.filter((file) => SERIAL_TEST_FILES.has(basename(file)));
-  const parallel = files.filter((file) => !SERIAL_TEST_FILES.has(basename(file)));
+  const { serial, parallel } = partitionTestFiles(files);
+  const envConcurrency = Number.parseInt(process.env.DEV_AGENT_TEST_CONCURRENCY ?? "", 10);
+  const requested = Number.isFinite(requestedConcurrency) && requestedConcurrency > 0
+    ? requestedConcurrency
+    : envConcurrency;
   const defaultConcurrency = Math.min(4, Math.max(1, availableParallelism() - 1));
-  const concurrency = Number.isFinite(requestedConcurrency) && requestedConcurrency > 0
-    ? Math.min(8, Math.floor(requestedConcurrency))
+  const concurrency = Number.isFinite(requested) && requested > 0
+    ? Math.min(8, Math.floor(requested))
     : defaultConcurrency;
 
   console.error(
@@ -119,4 +132,6 @@ async function main() {
   }
 }
 
-await main();
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  await main();
+}

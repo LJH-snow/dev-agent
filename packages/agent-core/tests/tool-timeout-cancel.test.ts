@@ -79,7 +79,7 @@ test("a timed-out command is killed instead of finishing in the background", asy
       {
         id: "c1",
         name: "shell",
-        input: { command: "sh", args: ["-c", `sleep 3; echo ran > ${marker}`] },
+        input: { command: "sh", args: ["-c", `sleep 1; echo ran > ${marker}`] },
       },
       { sessionId: "s", workingDirectory: dir },
       { timeoutMs: 300 }
@@ -87,7 +87,7 @@ test("a timed-out command is killed instead of finishing in the background", asy
     assert.match(result, /timed out after 300ms/);
 
     // Wait past the point where the command would have written the marker.
-    await new Promise((resolve) => setTimeout(resolve, 3500));
+    await new Promise((resolve) => setTimeout(resolve, 1300));
     const written = await readFile(marker, "utf8").then(() => true).catch(() => false);
     assert.equal(written, false, "the command must be killed, not left running");
   } finally {

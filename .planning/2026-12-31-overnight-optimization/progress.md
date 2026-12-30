@@ -17,3 +17,10 @@ Baseline commit: `7e2abe2`.
 - After: index import ~77–80ms, `--version` ~0.12s, config import ~4ms.
 - Verification: tools tests 166/166; focused CLI tests 35/35; full CLI package test 785 parallel + 80 serial passed (138 files).
 - Residual risk: core packages (`agent-core`, `model`, `executor`) remain eagerly loaded because the CLI shares their types/helpers across most commands.
+
+## Slice C — test throughput and stability
+- `scripts/app-test-runner.mjs`: exported `SERIAL_TEST_FILES` / `partitionTestFiles` with deterministic exhaustive partition, added `DEV_AGENT_TEST_CONCURRENCY` override (clamped 1–8), and guarded main execution for import-based contract tests.
+- Added `apps/cli/tests/app-test-runner.test.ts` verifying every file lands in exactly one lane.
+- Replaced Ctrl-C test's blind 600ms sleep with an event barrier on the hanging provider receiving the request; kept the same 3s exit bound and <2s assertion.
+- Shortened the tool-timeout-cancel fixture from a 3s sleep + 3.5s wait to 1s sleep + 1.3s wait while keeping the same killed-process marker assertion.
+- Verification: CLI package test 786 parallel + 80 serial passed (139 files); agent-core tool-timeout-cancel 4/4 passed.
