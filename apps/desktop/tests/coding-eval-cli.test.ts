@@ -62,6 +62,11 @@ test("CLI lists cases without a provider, validates selectors, and runs the sele
   assert.equal(longer.maxOutputTokens, 4096);
   assert.equal(longer.timeoutMs, 300000);
   assert.equal(calls, 2);
+  const human = await run("--run", "--config", "models.json", "--models", "second", "--cases", "merge-ranges");
+  assert.match(human.stdout, /ollama\/second-local/);
+  assert.match(human.stdout, /Categories: bugfix 0\/1/);
+  assert.doesNotMatch(human.stdout, /function solve|127\.0\.0\.1/);
+  assert.equal(calls, 3);
 });
 
 test("evaluation and chat honor the same configured provider endpoint without printing connection details", async t => {

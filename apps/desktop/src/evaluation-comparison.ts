@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { codingEvalLimits, isUnjudgedEval, type CodingEvalResult, type EvalRun } from "@dev-agent/agent-core";
+import { compareEvaluationCategories } from "./evaluation-summary.js";
 
 type Metric = "improved" | "regressed" | "unchanged" | "unjudged";
 type Outcome = "passed" | "failed" | "unjudged";
@@ -47,7 +48,8 @@ export function compareCodingRuns(base: EvalRun, run: EvalRun) {
       tokenDelta: report.unknownUsage || old.unknownUsage ? null : report.totalTokens - old.totalTokens,
     };
   });
-  return { ...reference, status: "comparable" as const, summary, models };
+  const categories = compareEvaluationCategories(base, run);
+  return { ...reference, status: "comparable" as const, summary, ...(categories ? { categories } : {}), models };
 }
 
 /** A repeat always points to the original selected by the user, even after a different run finishes. */

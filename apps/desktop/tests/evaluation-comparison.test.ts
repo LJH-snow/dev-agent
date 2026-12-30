@@ -42,6 +42,9 @@ test("same-condition comparison aligns by provider/model and case, never counts 
   assert.equal(first.cases[3].before, "unjudged");
   assert.equal(first.cases[3].after, "passed");
   assert.equal(diff.models.find(row => row.label === "openai/second").tokenDelta, null);
+  assert.equal(diff.categories?.length, 2);
+  assert.equal(diff.categories?.reduce((total, row) => total
+    + row.categories.reduce((sum, category) => sum + category.improved + category.regressed + category.unchanged + category.unjudged, 0), 0), 8);
   assert.doesNotMatch(JSON.stringify(diff), /old-0|old-1/);
 });
 

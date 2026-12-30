@@ -353,7 +353,9 @@ dev-agent is an AI coding agent built as a pnpm monorepo with TypeScript package
   metadata-only report format. Worker threads host QuickJS WASM with fresh
   guest runtimes. The parent keeps expected outputs and grades primitive
   results. Error categories distinguish sandbox or transport failures from
-  measured regressions. See [scoring](../evals/README.md#coding-evaluations).
+  measured regressions. Human CLI summaries and comparable comparisons group
+  outcomes by model and category (`bugfix`, `feature`, `refactor`) without
+  changing stored report fields or routing decisions. See [scoring](../evals/README.md#coding-evaluations).
 - **ChatSession**: Builds the `AgentLoop` with default tools and model provider;
   projects the shared runtime events into the existing SSE stream while
   retaining the legacy token/tool/turn frames for current clients.

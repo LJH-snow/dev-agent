@@ -65,3 +65,10 @@ Baseline commit: `7e2abe2`.
 - Preserved `validateCliArgs` re-export from `index.ts`; added direct tests in `apps/cli/tests/cli-args-module.test.ts`.
 - `apps/cli/src/index.ts`: 8058 → 7628 lines (this continuation; 8241 at round start).
 - Verification: focused CLI arg tests 24/24; full CLI package test passed (140 files, 788 parallel + 80 serial).
+
+## Continuation Slice K — coding evaluation category/model aggregate summary
+- Added `apps/desktop/src/evaluation-summary.ts`: per-model/per-category totals, passed/first-pass/failed/unjudged/regressions/attempts/duration/tokens/unknown usage, plus comparison deltas (improved/regressed/unchanged/unjudged) aligned by model and case order.
+- `compareCodingRuns` now exposes additive `categories` on comparable results without changing stored `EvalRun` fields or routing evidence rules; internal model ids are not exposed.
+- CLI human run summaries and `--compare` output now print category breakdown lines; JSON comparison gains additive `categories`.
+- Added unit tests for summary/formatting/comparison and CLI human output assertions; updated `evals/README.md`.
+- Verification: Desktop package tests passed (86 files, 596 parallel + 27 serial); focused CLI coding-eval tests 3/3.

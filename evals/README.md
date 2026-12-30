@@ -94,6 +94,8 @@ pnpm eval:code --compare BASE_ID,NEW_ID --require-no-regressions
 
 The comparison counts model and case pairs. This is separate from a single solution's regression count, which measures original checks broken inside that task. By default the command reports differences without failing the process. `--require-no-regressions` returns 1 when there is a regression, an unjudged pair, or incompatible settings. It permits unchanged failures. To require every task to pass, use `--require-pass` with `--run`. Invalid IDs or arguments return 2.
 
+Human-readable run summaries and comparisons also show a per-model, per-category breakdown (`bugfix`, `feature`, `refactor`) with passed/total counts, unjudged cases and regressions. Comparison JSON includes the additive `categories` field; stored report fields and routing decisions are unchanged.
+
 ### Use results for routing
 
 Set `routing.useEvaluations` to `true` to allow automatic routing to favor a stronger model over a cheaper one. Without this setting, enable it for a single session with `:route eval on` or **Model routing → Use coding evaluations**. The [local example](../configs/model-routing.local.example.json) already opts in. After a run, try these checks in the same project directory.

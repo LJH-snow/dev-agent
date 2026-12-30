@@ -1,6 +1,7 @@
 import { codingEvalLimits, isUnjudgedEval } from "@dev-agent/agent-core";
 import { codingEvalCases } from "./coding-eval.js";
 import { compareCodingRuns, prepareRepeat } from "./evaluation-comparison.js";
+import { compareEvaluationCategoryLines, formatCategoryBreakdown, summarizeEvaluationByCategory } from "./evaluation-summary.js";
 import { evaluationHistory, startEvaluation, validEffort, validEvalCases, type EvalRun } from "./evaluation-runs.js";
 import { RunModels } from "./run-models.js";
 
@@ -46,10 +47,13 @@ function summary(run: EvalRun) {
   const rows = [`${run.runId} · ${run.status} · ${run.durationMs} ms · ${run.suite} · ${run.effort}`];
   if (run.repeatOf) rows.push("Repeat of " + run.repeatOf);
   rows.push(`Per attempt: up to ${run.maxOutputTokens} output tokens · ${run.timeoutMs} ms`);
+  const byCategory = new Map(summarizeEvaluationByCategory(run).map(model => [model.label, model]));
   for (const { label, report: r } of run.models) {
     rows.push(`${label} · ${r.passed}/${r.total} passed · ${r.firstPass} first pass · ${r.unjudged} unjudged · ${r.regressions} regressions · `
       + `${r.attempts} attempts · ${r.totalTokens} known tokens · ${r.unknownUsage} unknown · ${r.costUsd === null ? "cost unavailable" : "$" + r.costUsd.toFixed(8)}`);
     if (r.bugfixRate !== null) rows.push(`  Bug fixes: ${(100 * r.bugfixRate).toFixed(1)}%`);
+    const categories = byCategory.get(label);
+    if (categories?.categories.length) rows.push(`  ${formatCategoryBreakdown(categories)}`);
     for (const row of r.results) {
       const unjudged = row.status === "cancelled" || isUnjudgedEval(row);
       const checks = unjudged ? "unscored" : row.passedChecks + "/" + row.totalChecks;
@@ -66,6 +70,9 @@ function describeComparison(result: ReturnType<typeof compareCodingRuns>) {
   const { improved, regressed, unchanged, unjudged } = result.summary;
   return [
     title, `${improved} improved · ${regressed} regressed · ${unchanged} unchanged · ${unjudged} unjudged`,
+    ...(Array.isArray((result as { categories?: unknown }).categories)
+      ? compareEvaluationCategoryLines((result as { categories: Parameters<typeof compareEvaluationCategoryLines>[0] }).categories)
+      : []),
     ...result.models.flatMap(model => [
       model.label + " · duration delta " + model.durationDeltaMs + " ms · token delta " + (model.tokenDelta ?? "unavailable"),
       ...model.cases.map(row => "  " + row.id + "  " + row.before + " → " + row.after + " · " + row.change),
