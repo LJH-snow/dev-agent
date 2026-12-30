@@ -471,7 +471,8 @@ dev-agent is an AI coding agent built as a pnpm monorepo with TypeScript package
   line-oriented contracts. Ink, React and the Ink application load lazily when
   that renderer mounts; `StreamingRun` lives in `apps/cli/src/streaming-run.ts`.
   ACP, workflow and doctor modules are likewise imported only by their command
-  paths, and tool imports use the package's lightweight subpath exports.
+  paths, tool imports use the package's lightweight subpath exports, and
+  argument/command validation lives in `apps/cli/src/cli-args.ts`.
 - `:team <request>` uses the CLI Git worktree provider and collaborative
   execution. `:team plan <request>` remains read-only; `:team apply` is the
   explicit, user-confirmed merge boundary. Ink renders task status,

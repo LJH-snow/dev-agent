@@ -59,3 +59,9 @@ Baseline commit: `7e2abe2`.
 - Updated README Roadmap item 83, `docs/CHANGELOG.md`, and `findings.md` residual items.
 - Final verification: `pnpm verify` — all 17 gate steps passed in ~160s; `git diff --check` clean; scoped status contains only this round's files.
 - All commits pushed to `codex/desktop-cli-workbench`: `ce9e86e`, `9a75def`, `7bc854e`, `27f20d0`, `8a801f1`, `90b92aa`, `9afc5c2`, `171c2a2`, plus this docs/ledger commit.
+
+## Continuation Slice J — CLI argument module extraction
+- Moved `PREVIEW_EXCLUSIVE_FLAGS`, `CLI_FLAGS`, explicit CLI command parser, flag validation helpers, A2A port/executor preference parsers and `validateCliArgs` to `apps/cli/src/cli-args.ts`.
+- Preserved `validateCliArgs` re-export from `index.ts`; added direct tests in `apps/cli/tests/cli-args-module.test.ts`.
+- `apps/cli/src/index.ts`: 8058 → 7628 lines (this continuation; 8241 at round start).
+- Verification: focused CLI arg tests 24/24; full CLI package test passed (140 files, 788 parallel + 80 serial).

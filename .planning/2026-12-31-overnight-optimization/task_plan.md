@@ -45,3 +45,17 @@ Baseline: `7e2abe2` on `codex/desktop-cli-workbench`.
 
 ## Explicit exclusions
 No npm publish, GitHub Release/tag, key ceremony, Windows backend, real provider calls, `.mimosa`/`.zcode` staging.
+
+## Continuation round (after final verify)
+
+### J. Extract CLI argument parser/validator from index.ts
+- Move `PREVIEW_EXCLUSIVE_FLAGS`, `CLI_FLAGS`, explicit command parsing, flag validation, A2A port/executor preference parsing, and `validateCliArgs` into `apps/cli/src/cli-args.ts`.
+- Preserve re-export of `validateCliArgs` and add direct module tests.
+- Acceptance: CLI arg tests and full CLI package tests pass; index shrinks further.
+
+### K. Coding evaluation category/model aggregate summary feature
+- Add pure per-model/per-category summary over validated eval runs and include it in CLI human output without changing stored report fields or routing decisions.
+- Add unit + CLI tests and docs.
+
+### L. Final docs and verification
+- Update architecture/changelog/roadmap/ledger, run final `pnpm verify`, scoped commit/push.
