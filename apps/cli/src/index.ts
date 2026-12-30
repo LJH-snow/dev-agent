@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 import { performance } from "node:perf_hooks";
 import { join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
-import { opendir, rename, rm, stat } from "node:fs/promises";
+import { opendir, rename, rm } from "node:fs/promises";
 import { existsSync, realpathSync } from "node:fs";
 import { dirname } from "node:path";
 import { StringDecoder } from "node:string_decoder";
@@ -98,6 +98,8 @@ import {
 import { colors, colorize } from "./colors.js";
 import { resolveTuiRenderer, shouldUseRichUi } from "./tui-mode.js";
 import { StreamingRun } from "./streaming-run.js";
+import { memoryFilePath, sessionDir } from "./session-paths.js";
+import { listSessions } from "./session-list.js";
 import { TuiSessionModel } from "./tui-session.js";
 import {
   DEFAULT_COMMAND_HINTS,
@@ -299,7 +301,6 @@ import {
   ProfileSession,
   createConfiguredProvider,
   estimateCost,
-  type ChatUsage,
   type ModelProvider,
   type ModelSpeedMode,
   ModelSpeedModeController,
@@ -322,7 +323,6 @@ const version = packageMetadata.version ?? "0.0.0";
 const DEFAULT_ONCE_CONTEXT_CHARS = 4000;
 const DEFAULT_ONCE_TOOL_OUTPUT_CHARS = 6000;
 const DEFAULT_ONCE_MAX_REPEATED_TOOL_FAILURES = 2;
-const MAX_SESSION_LIST_ENTRIES = 256;
 export const MAX_APPROVAL_INPUT_BYTES = 4 * 1024;
 const CLI_USAGE = [
   "Usage: dev-agent [options] [prompt]",
@@ -2724,24 +2724,6 @@ function createMemory(
   });
 }
 
-function resolveRuntimePath(value: string | undefined, baseDirectory: string): string | undefined {
-  if (value === undefined || value.trim() === "") {
-    return undefined;
-  }
-  return resolve(baseDirectory, value);
-}
-
-function memoryFilePath(
-  sessionId = "default",
-  baseDirectory = process.cwd(),
-  projectState = false
-): string {
-  return (
-    resolveRuntimePath(process.env.DEV_AGENT_MEMORY_FILE, baseDirectory) ??
-    join(sessionDir(baseDirectory, projectState), `${sessionId}.json`)
-  );
-}
-
 /** True when the file exists but cannot be read back as a memory file. */
 async function isInvalidMemoryFile(filePath: string, memory: FileMemory): Promise<boolean> {
   if (!existsSync(filePath)) {
@@ -3207,171 +3189,6 @@ function readLineFromStdin(question: string): Promise<string> {
     // resolves with whatever arrived first.
     process.stdin.resume();
   });
-}
-
-function sessionDir(baseDirectory = process.cwd(), projectState = false): string {
-  return (
-    resolveRuntimePath(process.env.DEV_AGENT_SESSION_DIR, baseDirectory) ??
-    (projectState
-      ? join(baseDirectory, ".dev-agent", "sessions")
-      : join(homedir(), ".dev-agent", "sessions"))
-  );
-}
-
-async function listSessions(
-  jsonOutput = false,
-  baseDirectory = process.cwd(),
-  projectState = false
-): Promise<void> {
-  const directory = sessionDir(baseDirectory, projectState);
-  const printEmpty = (): void => {
-    console.log(
-      jsonOutput
-        ? JSON.stringify({ sessions: [], truncated: false, total: 0 })
-        : "No sessions found."
-    );
-  };
-  const candidates: SessionListCandidate[] = [];
-  let total = 0;
-  try {
-    const handle = await opendir(directory);
-    for await (const entry of handle) {
-      if (!entry.name.endsWith(".json")) {
-        continue;
-      }
-      total += 1;
-      let candidate: SessionListCandidate;
-      try {
-        const info = await stat(join(directory, entry.name));
-        candidate = {
-          file: entry.name,
-          size: info.size,
-          modified: info.mtime,
-          metadataReadable: true,
-        };
-      } catch {
-        candidate = {
-          file: entry.name,
-          size: 0,
-          modified: new Date(0),
-          metadataReadable: false,
-        };
-      }
-      insertNewestSessionCandidate(candidates, candidate);
-    }
-  } catch (error) {
-    if (isNodeError(error) && error.code === "ENOENT") {
-      printEmpty();
-      return;
-    }
-    throw error;
-  }
-
-  if (candidates.length === 0) {
-    printEmpty();
-    return;
-  }
-
-  const rows: SessionListRow[] = [];
-  for (const candidate of candidates) {
-    if (!candidate.metadataReadable) {
-      rows.push(candidate);
-      continue;
-    }
-    try {
-      const filePath = join(directory, candidate.file);
-      const memory = new FileMemory({ filePath });
-      const metadata = await memory.getMetadata();
-      const evidenceSummary = await memory.evidenceSummary();
-      rows.push({
-        file: candidate.file,
-        size: candidate.size,
-        modified: candidate.modified,
-        usage: metadata?.usage,
-        evidenceSummary,
-      });
-    } catch {
-      rows.push(candidate);
-    }
-  }
-
-  rows.sort(compareSessionListRows);
-  if (jsonOutput) {
-    console.log(
-      JSON.stringify(
-        {
-          sessions: rows.map((row) => ({
-            file: row.file,
-            size: row.size,
-            modifiedAt: row.modified.toISOString(),
-            usage: row.usage ?? null,
-            evidenceSummary: row.evidenceSummary ?? null,
-          })),
-          truncated: total > rows.length,
-          total,
-        },
-        null,
-        2
-      )
-    );
-    return;
-  }
-  console.log(`Sessions (${rows.length}) in ${safeTerminalText(directory)}:`);
-  for (const row of rows) {
-    const file = safeTerminalText(row.file);
-    const tokens = row.usage ? `  ${row.usage.totalTokens} tokens` : "";
-    const evidence = row.evidenceSummary
-      ? `  evidence=${row.evidenceSummary.validations}/${row.evidenceSummary.changeSets} protected=${row.evidenceSummary.protectedChangeSets}`
-      : "";
-    console.log(
-      `  ${file.padEnd(32)} ${String(row.size).padStart(10)} bytes${tokens}${evidence}  ${row.modified.toISOString()}`
-    );
-  }
-}
-
-interface SessionListRow {
-  file: string;
-  size: number;
-  modified: Date;
-  usage?: ChatUsage;
-  evidenceSummary?: EvidenceSummary;
-}
-
-interface SessionListCandidate extends SessionListRow {
-  metadataReadable: boolean;
-}
-
-function compareSessionListRows(left: SessionListRow, right: SessionListRow): number {
-  const modified = right.modified.getTime() - left.modified.getTime();
-  if (modified !== 0) {
-    return modified;
-  }
-  if (left.file < right.file) {
-    return -1;
-  }
-  if (left.file > right.file) {
-    return 1;
-  }
-  return 0;
-}
-
-function insertNewestSessionCandidate(
-  candidates: SessionListCandidate[],
-  candidate: SessionListCandidate
-): void {
-  const insertionIndex = candidates.findIndex(
-    (existing) => compareSessionListRows(candidate, existing) < 0
-  );
-  if (insertionIndex < 0) {
-    if (candidates.length < MAX_SESSION_LIST_ENTRIES) {
-      candidates.push(candidate);
-    }
-    return;
-  }
-  candidates.splice(insertionIndex, 0, candidate);
-  if (candidates.length > MAX_SESSION_LIST_ENTRIES) {
-    candidates.pop();
-  }
 }
 
 async function checkRust(rustBinaryPath: string | undefined): Promise<void> {
