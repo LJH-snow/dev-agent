@@ -199,7 +199,7 @@ test("a stale memory version keeps the reviewed row visible until the user refre
   let revision = record.revision;
   const { get, state, writes } = await fixture((url, body) => {
     if (url !== "/api/project-memory") return undefined;
-    if (body) return Response.json({ error: "private-server-detail" }, { status: 409 });
+    if (body) return Response.json({ code: "stale-memory", error: "private-server-detail" }, { status: 409 });
     return Response.json({ records: [{ ...record, revision, content: "Note " + revision }], suggestions: [suggestion] });
   });
   assert.equal(get("memory-suggestions").hidden, true);
@@ -212,6 +212,17 @@ test("a stale memory version keeps the reviewed row visible until the user refre
   assert.doesNotMatch(get("memory-status").text, /private-server-detail/);
   await get("memory-refresh").emit("click");
   assert.match(get("memory-list").text, /Note replacement/);
+});
+
+test("a generic memory update rejection is reported as an error rather than stale", async () => {
+  const { get, state } = await fixture((url, body) => {
+    if (url !== "/api/project-memory" || !body) return undefined;
+    return Response.json({ code: "memory-update-rejected" }, { status: 409 });
+  });
+  state.allow = true;
+  await get("memory-list").all("button").at(-1)!.emit("click");
+  assert.match(get("memory-status").text, /memory.error/);
+  assert.doesNotMatch(get("memory-status").text, /memory.stale|memory-update-rejected/);
 });
 
 test("the browser attaches the capability only to protected same-origin reads and existing mutations", async () => {

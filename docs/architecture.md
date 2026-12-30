@@ -92,7 +92,10 @@ dev-agent is an AI coding agent built as a pnpm monorepo with TypeScript package
   `[context] N earlier entries omitted` notice.
 - **Project memory** lives in `packages/agent-core/src/project-memory.ts`.
   The CLI and Desktop server share a project-keyed store with atomic
-  replacement and a per-file writer lock. A separate user-owned grant binds
+  replacement and a per-file writer lock. Stale locks left by crashed writers
+  expire after a bounded interval, grant updates are written before notes, and
+  a malformed grant file fails closed to no approvals instead of blocking note
+  management. A separate user-owned grant binds
   recall to the project, the notes file and the reviewed record. A project
   cannot enable recall by editing the version 1 JSON. Local suggestions
   carry a source location and expire after ten minutes. A source change
@@ -181,8 +184,10 @@ dev-agent is an AI coding agent built as a pnpm monorepo with TypeScript package
   store whether each provider turn succeeded and its elapsed time. Aborted
   calls and budget refusals do not count as provider failures. Price and
   latency comparisons only apply to the configured candidates of the chosen
-  tier. `SessionModelBudget` checks the actual model before each call and
-  verifies that any fallback is priced when there is a cost limit.
+  tier. `SessionModelBudget` checks the actual model before each call,
+  estimates default, explicit and fallback requests against the remaining cost
+  ceiling, and reports local refusals as `BudgetRefusal` so they do not count
+  as provider failures.
 - **Coding scores** are optional. The CLI and Desktop inject an on-demand
   reader from `packages/agent-core/src/evaluation-history.ts`. It validates
   stored case metadata and returns pairwise scores for one category and
@@ -304,6 +309,8 @@ dev-agent is an AI coding agent built as a pnpm monorepo with TypeScript package
 - `InMemoryCodeIndex` with ranked search (exact, prefix, token, path scoring).
 - `JsonFileCodeIndex` for persistent indexing.
 - `TypeScriptReferenceIndex` for go-to-definition and find-references.
+- The TypeScript compiler module is loaded on first parse, so index status,
+  ignore matching and non-TypeScript scanners do not pay its startup cost.
 
 ### `packages/executor`
 - `Executor` abstraction with `LocalExecutor` and `RustExecutor`.
@@ -453,7 +460,8 @@ dev-agent is an AI coding agent built as a pnpm monorepo with TypeScript package
 - Ink interactive TTY mode uses Ink 7.1.1/React 19 and projects the shared runtime
   event stream into the queue-aware Signal Loom workbench. Ink is the only
   interactive TTY renderer; pipes and other non-rich modes retain their
-  line-oriented contracts.
+  line-oriented contracts. Ink, React and the Ink application load lazily when
+  that renderer mounts; `StreamingRun` lives in `apps/cli/src/streaming-run.ts`.
 - `:team <request>` uses the CLI Git worktree provider and collaborative
   execution. `:team plan <request>` remains read-only; `:team apply` is the
   explicit, user-confirmed merge boundary. Ink renders task status,

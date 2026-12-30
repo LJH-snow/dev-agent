@@ -188,6 +188,11 @@ export function redactSensitiveText(value: string): string {
     .replace(TOKEN_SHAPE_PATTERN, "[redacted-token]");
 }
 
+/** Sanitizes and redacts untrusted text before it reaches a terminal. */
+export function safeTerminalText(value: unknown): string {
+  return redactSensitiveText(sanitizeTerminalText(String(value)));
+}
+
 function consumeEscapeSequence(value: string, start: number): number {
   const next = value.charCodeAt(start + 1);
 

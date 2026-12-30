@@ -1,6 +1,7 @@
 import { createRequire } from "node:module";
 import path from "node:path";
-import ts from "typescript";
+import type * as tsTypes from "typescript";
+import { loadTypeScript } from "./typescript-loader.js";
 
 import type { CodeSymbol, SymbolKind } from "./index.js";
 
@@ -14,16 +15,17 @@ export interface ReferenceSite {
 
 export interface ReferenceIndexOptions {
   readonly files: ReadonlyMap<string, string>;
-  readonly compilerOptions?: ts.CompilerOptions;
+  readonly compilerOptions?: tsTypes.CompilerOptions;
   readonly libDir?: string;
 }
 
 export class TypeScriptReferenceIndex {
-  private readonly service: ts.LanguageService;
+  private readonly service: tsTypes.LanguageService;
   private readonly files = new Map<string, string>();
   private readonly libDir: string;
 
   constructor(options: ReferenceIndexOptions) {
+    const ts = loadTypeScript();
     options.files.forEach((value, key) => this.files.set(key, value));
     this.libDir = options.libDir ?? defaultLibDir();
     const compilerOptions = options.compilerOptions ?? defaultCompilerOptions();
@@ -32,6 +34,7 @@ export class TypeScriptReferenceIndex {
   }
 
   findReferences(filePath: string, line: number, column: number = 1): ReferenceSite[] {
+    const ts = loadTypeScript();
     const program = this.program();
     const sourceFile = program.getSourceFile(filePath);
     if (!sourceFile) {
@@ -52,6 +55,7 @@ export class TypeScriptReferenceIndex {
     line: number,
     column: number = 1
   ): CodeSymbol | undefined {
+    const ts = loadTypeScript();
     const program = this.program();
     const sourceFile = program.getSourceFile(filePath);
     if (!sourceFile) {
@@ -68,7 +72,7 @@ export class TypeScriptReferenceIndex {
     return this.toCodeSymbol(program, first);
   }
 
-  private program(): ts.Program {
+  private program(): tsTypes.Program {
     const program = this.service.getProgram();
     if (!program) {
       throw new Error("TypeScript program is not available");
@@ -76,7 +80,8 @@ export class TypeScriptReferenceIndex {
     return program;
   }
 
-  private createHost(compilerOptions: ts.CompilerOptions): ts.LanguageServiceHost {
+  private createHost(compilerOptions: tsTypes.CompilerOptions): tsTypes.LanguageServiceHost {
+    const ts = loadTypeScript();
     const files = this.files;
     const libDir = this.libDir;
 
@@ -117,7 +122,8 @@ export class TypeScriptReferenceIndex {
     };
   }
 
-  private toReferenceSite(program: ts.Program, entry: ts.ReferenceEntry): ReferenceSite {
+  private toReferenceSite(program: tsTypes.Program, entry: tsTypes.ReferenceEntry): ReferenceSite {
+    const ts = loadTypeScript();
     const sourceFile = program.getSourceFile(entry.fileName);
     if (!sourceFile) {
       return {
@@ -140,7 +146,8 @@ export class TypeScriptReferenceIndex {
     };
   }
 
-  private toCodeSymbol(program: ts.Program, definition: ts.DefinitionInfo): CodeSymbol {
+  private toCodeSymbol(program: tsTypes.Program, definition: tsTypes.DefinitionInfo): CodeSymbol {
+    const ts = loadTypeScript();
     const sourceFile = program.getSourceFile(definition.fileName);
     const start = definition.textSpan.start;
     const location = sourceFile
@@ -158,7 +165,8 @@ export class TypeScriptReferenceIndex {
   }
 }
 
-function defaultCompilerOptions(): ts.CompilerOptions {
+function defaultCompilerOptions(): tsTypes.CompilerOptions {
+  const ts = loadTypeScript();
   return {
     target: ts.ScriptTarget.ES2022,
     module: ts.ModuleKind.ESNext,

@@ -13,7 +13,10 @@ test("package bundling completes before the CLI test runner starts", async () =>
   const pretestScript = String(manifest.scripts?.pretest ?? "");
   const testScript = String(manifest.scripts?.test ?? "");
 
-  assert.match(testScript, /&& node build-package\.mjs && node --test/);
+  assert.match(
+    testScript,
+    /&& node build-package\.mjs && node \.\.\/\.\.\/scripts\/app-test-runner\.mjs --dir tests-dist --preload \.\.\/\.\.\/scripts\/isolated-test-home\.mjs/
+  );
   assert.equal(pretestScript, "rm -rf tests-dist");
 });
 

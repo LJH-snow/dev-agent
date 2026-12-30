@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, rm, readdir, readFile, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { evaluationHistory, projectEvaluationReader, type EvalRun } from "../dist/index.js";
+import { evaluationHistory, projectEvaluationReader, validEvalModelLabel, type EvalRun } from "../dist/index.js";
 
 const day = 86_400_000;
 function result(id: string, reason?: string) {
@@ -122,4 +122,28 @@ test("reconstruct a one-attempt output limit from older receipts without inferri
   Object.assign(retry.models[0].report.results[0], result("merge-ranges", "invalid-response"), receipt, { attempts: 2 });
   await store.save(retry);
   assert.equal((await read("bugfix", "balanced"))[0].left.passed, 0);
+});
+
+test("model labels reject path-like and credential-bearing values while keeping provider/model labels", () => {
+  for (const label of ["ollama/qwen3:4b", "openai/gpt-5", "anthropic/claude-sonnet-4"]) {
+    assert.equal(validEvalModelLabel(label), true, label);
+  }
+  for (const label of [
+    "ollama//home/alice/.ssh/id_rsa", "ollama/home/alice/key", "ollama/Users/alice/key",
+    "C:/secret/key", "ollama/a..b", "ollama/sk-secret-token-value",
+  ]) {
+    assert.equal(validEvalModelLabel(label), false, label);
+  }
+});
+
+test("a stored receipt whose total undercounts prompt and completion is rejected on read", async t => {
+  const { root, store } = await fixture(t);
+  const saved = run();
+  await store.save(saved);
+  const dir = join(root, ".dev-agent", "coding-evals");
+  const path = join(dir, (await readdir(dir))[0], saved.runId + ".json");
+  const json = JSON.parse(await readFile(path, "utf8"));
+  json.run.models[0].report.results[0].totalTokens = 1;
+  await writeFile(path, JSON.stringify(json));
+  assert.deepEqual(await store.list(), []);
 });

@@ -297,6 +297,9 @@ export class AdaptiveModelProvider implements ModelProvider {
     const mapping = this.profiles[choice.mode];
     if (explicit || !mapping) {
       const provider = explicit ? initial : getProvider?.(choice.mode, controller.mode, this.active) ?? initial;
+      budget?.canStart(provider.model);
+      const { input, output } = this.estimateTokens(prompt, choice);
+      budget?.checkEstimatedCost(provider.model, input, output);
       return { provider, decision: { ...choice, selection: explicit ? "explicit" : "default" } };
     }
     const names = typeof mapping === "string" ? [mapping] : mapping;

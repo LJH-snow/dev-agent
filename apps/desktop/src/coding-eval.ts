@@ -3,7 +3,7 @@ import {
   codingEvalLimits, isUnjudgedEval, summarizeCodingEval,
   type CodingEvalFailure, type CodingEvalReport, type CodingEvalResult,
 } from "@dev-agent/agent-core";
-import type { ChatCompletion, ChatUsage, ModelProvider } from "@dev-agent/model";
+import { BudgetRefusal, type ChatCompletion, type ChatUsage, type ModelProvider } from "@dev-agent/model";
 import { challenges, type Challenge, type CodingEvalCase, type CodingEvalCategory } from "./coding-eval-cases.js";
 import type { EvalInput, EvalOutput } from "./coding-eval-worker.js";
 
@@ -45,7 +45,11 @@ function usage(value?: ChatUsage) {
   if (!value || !valid(value.promptTokens) || !valid(value.completionTokens) || !valid(value.totalTokens)) {
     return { promptTokens: 0, completionTokens: 0, totalTokens: 0, unknownUsage: 1 };
   }
-  return { promptTokens: value.promptTokens, completionTokens: value.completionTokens, totalTokens: value.totalTokens, unknownUsage: 0 };
+  const totalTokens = Math.max(value.totalTokens, value.promptTokens + value.completionTokens);
+  if (!valid(totalTokens)) {
+    return { promptTokens: 0, completionTokens: 0, totalTokens: 0, unknownUsage: 1 };
+  }
+  return { promptTokens: value.promptTokens, completionTokens: value.completionTokens, totalTokens, unknownUsage: 0 };
 }
 
 function answer(completion: ChatCompletion): string | undefined {
@@ -99,8 +103,12 @@ async function request(
     if (signal?.aborted) return "cancelled";
     if (typeof result === "string") return result;
     return result?.completion && typeof result.completion === "object" ? result : "provider-error";
-  } catch {
-    return signal?.aborted ? "cancelled" : controller.signal.aborted ? "provider-timeout" : "provider-error";
+  } catch (error) {
+    if (signal?.aborted) return "cancelled";
+    // A local budget refusal is not a provider failure: stop the evaluation
+    // instead of retrying it as an unjudged provider error.
+    if (error instanceof BudgetRefusal) throw error;
+    return controller.signal.aborted ? "provider-timeout" : "provider-error";
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener("abort", cancel);
@@ -228,7 +236,7 @@ async function solveCase(
 
 export async function runCodingEval(provider: ModelProvider, options: CodingEvalOptions = {}): Promise<CodingEvalReport> {
   const limits = options.extendedOutput === true ? codingEvalLimits.extended : codingEvalLimits.standard;
-  const { maxAttempts = 1, timeoutMs = options.extendedOutput ? limits.timeoutMs : 30_000, caseIds, signal } = options;
+  const { maxAttempts = 1, timeoutMs = limits.timeoutMs, caseIds, signal } = options;
   if ((options.extendedOutput !== undefined && typeof options.extendedOutput !== "boolean")
     || !Number.isInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 3
     || !Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > limits.maxTimeoutMs) throw new Error("Invalid evaluation limits.");

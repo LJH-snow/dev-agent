@@ -154,6 +154,10 @@ test("a finished two-model evaluation guides the next matching chat in the same 
 
 test("team and evaluation routes require local capability and exact opt-in without dispatching on bad input", async t => {
   const { calls, request, json } = await fixture(t);
+  const memory = await request("project-memory");
+  assert.equal(memory.status, 200);
+  assert.equal(memory.headers.get("cache-control"), "no-store");
+  assert.equal(memory.headers.get("x-content-type-options"), "nosniff");
   for (const path of ["team-board", "coding-evals"]) {
     assert.equal((await request(path, undefined, { origin: "https://foreign.invalid" })).status, 403);
     assert.equal((await request(path, undefined, { "x-dev-agent-capability": "wrong" })).status, 403);

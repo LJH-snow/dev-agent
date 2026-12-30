@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import test, { type TestContext } from "node:test";
 import * as core from "../dist/index.js";
 
@@ -25,6 +25,7 @@ test("shared project paths preserve user state, project state and explicit CLI o
   assert.equal(core.projectMemoryFilePath(root, false, ""), join(homedir(), ".dev-agent", "project-memory", key + ".json"));
   assert.equal(core.projectMemoryFilePath(root, true, ""), join(root, ".dev-agent", "project-memory.json"));
   assert.equal(core.projectMemoryFilePath(root, true, "state.json"), join(root, "state.json"));
+  assert.equal(core.projectMemoryFilePath(root, true, "  state.json  "), join(root, "state.json"));
 });
 
 test("suggestions extract bounded sourced facts offline, skip code and deduplicate across materials", async (t) => {
@@ -222,4 +223,51 @@ test("ordinary Chinese and English instructions alone cannot recall an unrelated
   assert.deepEqual(await store.recall("Please use the default theme"), []);
   assert.deepEqual((await store.recall("发票模块使用哪个测试集？")).map(row => row.id), [invoice.id]);
   assert.deepEqual((await store.recall("What is Nimbus?")).map(row => row.id), [queue.id]);
+});
+
+test("a stale write lock from a crashed writer is recovered without losing updates", async t => {
+  const { store, filePath } = await fixture(t);
+  const lockPath = filePath + ".lock";
+  await mkdir(dirname(lockPath), { recursive: true });
+  await writeFile(lockPath, "");
+  const past = new Date(Date.now() - 5 * 60_000);
+  await utimes(lockPath, past, past);
+  await store.add({ content: "Recovered cache note", contextEnabled: true });
+  assert.equal((await store.list())[0]?.content, "Recovered cache note");
+  assert.equal(existsSync(lockPath), false);
+});
+
+test("a failed consent write leaves the note unwritten instead of half-applied", async t => {
+  const { home, store, filePath, options } = await fixture(t);
+  const blocker = join(home, "grant-blocker");
+  await writeFile(blocker, "not a directory");
+  const blocked = new core.ProjectMemoryStore({ ...options, contextFilePath: join(blocker, "grants.json") });
+  await assert.rejects(blocked.add({ content: "Must not persist", contextEnabled: true }));
+  assert.deepEqual(await store.list(), []);
+  assert.equal(existsSync(filePath), false);
+});
+
+test("a malformed grant file fails closed to local notes and is repaired by the next approval", async t => {
+  const { store, contextFilePath } = await fixture(t);
+  const note = await store.add({ content: "SQLite keeps migrations versioned." });
+  await mkdir(dirname(contextFilePath), { recursive: true });
+  await writeFile(contextFilePath, "{broken grants");
+  assert.deepEqual(await store.recall("SQLite"), []);
+  assert.equal((await store.list())[0]?.contextEnabled === true, false);
+  assert.deepEqual(await store.contextSnapshot("SQLite"), { ids: [], text: "" });
+  await store.setContext(note.id, true);
+  assert.deepEqual((await store.recall("SQLite")).map(record => record.id), [note.id]);
+  assert.equal(JSON.parse(await readFile(contextFilePath, "utf8")).version, 1);
+});
+
+test("accepted suggestions reject absolute paths and file URLs even inside punctuation or URLs", async t => {
+  const { store } = await fixture(t);
+  const suggestions = await store.suggest([
+    "Architecture: the worker reads file:///Users/alice/secret for scheduling.",
+    "Architecture: the worker loads (/etc/app/secret.yaml) at startup.",
+    "Architecture: the scheduler delegates work to the worker pool.",
+  ].join("\n"));
+  assert.deepEqual(suggestions.map(item => item.content), [
+    "Architecture: the scheduler delegates work to the worker pool.",
+  ]);
 });

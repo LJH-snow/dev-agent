@@ -92,6 +92,29 @@ export class SessionModelBudget {
     }
   }
 
+  /** Checks pricing and the remaining cost budget before an estimated call. */
+  checkEstimatedCost(model: string, promptTokens: number, completionTokens: number): void {
+    if (this.limits.maxCostUsd === undefined) return;
+    this.checkLimits(model);
+    const estimate = this.estimate(model, Math.max(1, Math.ceil(promptTokens)), Math.max(0, Math.ceil(completionTokens)));
+    if (estimate === undefined) {
+      throw new BudgetRefusal("unpriced usage: pricing is required for the configured cost budget");
+    }
+    if (this.estimatedCostUsd + estimate > this.limits.maxCostUsd) {
+      throw new BudgetRefusal("Estimated cost budget exceeded for this model");
+    }
+  }
+
+  private checkEstimatedCall(model: string, messages: readonly ChatMessage[], maxTokens?: number): void {
+    if (this.limits.maxCostUsd === undefined) return;
+    const promptBytes = messages.reduce((total, message) => {
+      const content = typeof message.content === "string" ? message.content : "";
+      return total + Buffer.byteLength(content, "utf8");
+    }, 0);
+    const promptTokens = Math.max(1, Math.ceil(promptBytes / 4));
+    this.checkEstimatedCost(model, promptTokens, maxTokens ?? 512);
+  }
+
   private checkLimits(model?: string): void {
     const elapsed = Math.max(0, Date.now() - this.startedAt);
     if (this.limits.maxDurationMs !== undefined && elapsed >= this.limits.maxDurationMs) {
@@ -166,7 +189,7 @@ export class SessionModelBudget {
       ...(options?.onReasoning ? { onReasoning: forward(options.onReasoning) } : {}),
       signal: controller.signal,
     };
-    fallbackGuards.set(controller.signal, model => this.checkLimits(model));
+    fallbackGuards.set(controller.signal, model => this.checkEstimatedCall(model, messages, maxTokens));
     try {
       const result = method === "streamChat" && typeof provider.streamChat === "function"
         ? await provider.streamChat(messages, callOptions)
@@ -176,7 +199,7 @@ export class SessionModelBudget {
       if (usage === undefined) {
         this.unknownUsageRequests += 1;
         if (this.limits.maxCostUsd !== undefined) {
-          throw new Error("unknown usage prevents safe cost budgeting");
+          throw new BudgetRefusal("unknown usage prevents safe cost budgeting");
         }
       } else {
         this.tokens += usage.totalTokens;
@@ -184,7 +207,7 @@ export class SessionModelBudget {
         if (cost === undefined) {
           this.unpricedRequests += 1;
           if (this.limits.maxCostUsd !== undefined) {
-            throw new Error("unpriced usage prevents safe cost budgeting; pricing is required");
+            throw new BudgetRefusal("unpriced usage prevents safe cost budgeting; pricing is required");
           }
         } else {
           this.estimatedCostUsd += cost;
@@ -195,7 +218,7 @@ export class SessionModelBudget {
         && usage && usage.completionTokens >= maxTokens) return { ...result, budgetOutputLimitReached: true };
       return result;
     } catch (error) {
-      if (timedOut) throw new Error("time budget exceeded");
+      if (timedOut) throw new BudgetRefusal("time budget exceeded");
       if (error instanceof Error && error.name === "AbortError") throw error;
       if (error instanceof BudgetRefusal) throw error;
       if (!completed && method === "streamChat") {

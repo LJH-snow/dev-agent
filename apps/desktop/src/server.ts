@@ -647,7 +647,11 @@ export function createDesktopServer(options: DesktopServerOptions = {}): Server 
 
       if (url.pathname === "/api/project-memory" || url.pathname === "/api/model-routing") {
         const send = (status: number, body: unknown) => {
-          res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+          res.writeHead(status, {
+            "content-type": "application/json; charset=utf-8",
+            "cache-control": "no-store",
+            "x-content-type-options": "nosniff",
+          });
           res.end(JSON.stringify(body));
         };
         if (req.method !== "GET" && req.method !== "POST") return send(405, { code: "method-not-allowed" });

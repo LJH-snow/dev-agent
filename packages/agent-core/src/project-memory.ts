@@ -77,7 +77,8 @@ export function projectMemoryFilePath(
   projectState = false,
   configured = process.env.DEV_AGENT_PROJECT_MEMORY_FILE,
 ): string {
-  if (configured?.trim()) return resolve(baseDirectory, configured);
+  const override = configured?.trim();
+  if (override) return resolve(baseDirectory, override);
   if (projectState) return join(baseDirectory, ".dev-agent", "project-memory.json");
   return join(homedir(), ".dev-agent", "project-memory", hash(projectPath(baseDirectory)).slice(0, 24) + ".json");
 }
@@ -146,6 +147,8 @@ async function writeLocal(path: string, value: unknown): Promise<void> {
   }
 }
 
+const LOCK_STALE_MS = 60_000;
+
 // Atomic rename alone does not serialize two CLI/Desktop read-modify-write cycles.
 async function withLock<T>(path: string, work: () => Promise<T>): Promise<T> {
   await checkDirectory(dirname(path), true);
@@ -155,10 +158,24 @@ async function withLock<T>(path: string, work: () => Promise<T>): Promise<T> {
       if (hasCode(error, "EEXIST")) return undefined;
       throw new Error("Project memory could not be locked.");
     });
-    if (!handle) { await delay(20); continue; }
+    if (!handle) {
+      try {
+        const info = await lstat(lockPath);
+        // Recover a lock left by a crashed writer. Never follow links: only a
+        // stale regular file is eligible, and the normal retry reacquires it.
+        if (info.isFile() && !info.isSymbolicLink() && Date.now() - info.mtimeMs > LOCK_STALE_MS) {
+          await unlink(lockPath).catch(error => { if (!hasCode(error, "ENOENT")) throw error; });
+          continue;
+        }
+      } catch {
+        // A concurrently released or unreadable lock is retried under the normal busy bound.
+      }
+      await delay(20);
+      continue;
+    }
     try { return await work(); } finally {
       await handle.close();
-      await unlink(lockPath);
+      await unlink(lockPath).catch(() => undefined);
     }
   }
   throw new Error("Project memory is busy. Retry the operation.");
@@ -169,7 +186,9 @@ const instructionAttack = /(?:ignore|disregard|bypass|override|forget).{0,60}(?:
 
 function safeText(value: string): boolean {
   const text = value.normalize("NFKC");
-  return !/[\p{Cc}\p{Cf}]|(?:^|\s)(?:~?\/(?:Users|home|private|tmp|root)\/|[a-z]:\\)|\$\(|(?:curl|wget)\s+https?:/iu.test(text)
+  const absolutePath = /(?:^|[^A-Za-z0-9._-])(?:~\/|file:\/\/|\/(?:Users|home|private|tmp|root|etc|var|opt|usr|workspace|srv|bin|sbin|dev|proc|sys|mnt|media|run|Volumes|System|Library)(?:[\\/]|$)|[A-Za-z]:[\\/]|\\\\[^\\\s]+\\)/iu;
+  return !/[\p{Cc}\p{Cf}]|\$\(|(?:curl|wget)\s+https?:/iu.test(text)
+    && !absolutePath.test(text)
     && !credential.test(text) && !instructionAttack.test(text);
 }
 
@@ -377,17 +396,19 @@ export class ProjectMemoryStore {
     } catch {
       throw new Error("Invalid project memory file.");
     }
-    // A checkout cannot grant itself permission to send notes to a model.
-    const grants = await readLocal(this.grantPath, MAX_SOURCE_BYTES);
+    // A checkout cannot grant itself permission to send notes to a model. An
+    // unreadable or malformed grant file fails closed to no approvals so the
+    // notes stay repairable instead of bricking every memory operation.
+    const grants = await readLocal(this.grantPath, MAX_SOURCE_BYTES).catch(() => undefined);
     if (!grants) return records;
     try {
       const auth = JSON.parse(grants);
       if (auth?.version !== 1 || !Array.isArray(auth.approved) || auth.approved.length > MAX_RECORDS
-        || !auth.approved.every((value: unknown) => typeof value === "string" && /^[a-f0-9]{64}$/u.test(value))) throw new Error();
+        || !auth.approved.every((value: unknown) => typeof value === "string" && /^[a-f0-9]{64}$/u.test(value))) return records;
       const approved = new Set(auth.approved);
       return records.map(r => approved.has(this.fingerprint(r)) && safeRecord(r) ? { ...r, contextEnabled: true } : r);
     } catch {
-      throw new Error("Invalid project memory permissions.");
+      return records;
     }
   }
 
@@ -399,12 +420,14 @@ export class ProjectMemoryStore {
       const originals = records.map(parseRecord);
       const result = mutate(records);
       const notes = records.map(parseRecord);
-      if (JSON.stringify(originals) !== JSON.stringify(notes)) {
-        await writeLocal(this.path, { version: 1, records: notes });
-      }
+      // Grants are written first: if the note write then fails, the leftover
+      // approval has no matching note (safe), never an unapproved or lost note.
       const nextGrants = approved();
       if (JSON.stringify(originalGrants) !== JSON.stringify(nextGrants)) {
         await writeLocal(this.grantPath, { version: 1, approved: nextGrants });
+      }
+      if (JSON.stringify(originals) !== JSON.stringify(notes)) {
+        await writeLocal(this.path, { version: 1, records: notes });
       }
       return result;
     });

@@ -92,7 +92,11 @@ export function createProjectControls({
     const response = await fetcher(url, body ? {
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
     } : { cache: "no-store" });
-    if (!response.ok) throw new Error([404, 409].includes(response.status) ? "stale" : "request-failed");
+    if (!response.ok) {
+      let code = "";
+      try { code = (await response.json())?.code ?? ""; } catch { /* Keep a stable generic rejection. */ }
+      throw new Error(code === "stale-memory" || code === "stale-suggestion" ? "stale" : "request-failed");
+    }
     return response.json();
   };
 

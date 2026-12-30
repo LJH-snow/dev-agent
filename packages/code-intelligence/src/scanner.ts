@@ -1,4 +1,5 @@
-import ts from "typescript";
+import type * as tsTypes from "typescript";
+import { loadTypeScript } from "./typescript-loader.js";
 
 import type { CodeSymbol, SymbolKind } from "./index.js";
 
@@ -13,6 +14,7 @@ export const typeScriptScanner: SourceScanner = {
 };
 
 export function scanTypeScriptSymbols(source: string, filePath: string): CodeSymbol[] {
+  const ts = loadTypeScript();
   const symbols: CodeSymbol[] = [];
   const sourceFile = ts.createSourceFile(
     filePath,
@@ -23,7 +25,7 @@ export function scanTypeScriptSymbols(source: string, filePath: string): CodeSym
   );
   const containerStack: string[] = [];
 
-  function addSymbol(kind: SymbolKind, name: string, node: ts.Node): void {
+  function addSymbol(kind: SymbolKind, name: string, node: tsTypes.Node): void {
     if (!name || name === "default") {
       return;
     }
@@ -40,7 +42,7 @@ export function scanTypeScriptSymbols(source: string, filePath: string): CodeSym
     });
   }
 
-  function visit(node: ts.Node): void {
+  function visit(node: tsTypes.Node): void {
     if (ts.isFunctionDeclaration(node)) {
       if (node.name) {
         addSymbol("function", node.name.text, node);
@@ -133,7 +135,7 @@ export function scanTypeScriptSymbols(source: string, filePath: string): CodeSym
     visitChildren(node);
   }
 
-  function visitChildren(node: ts.Node): void {
+  function visitChildren(node: tsTypes.Node): void {
     ts.forEachChild(node, visit);
   }
 
@@ -141,7 +143,8 @@ export function scanTypeScriptSymbols(source: string, filePath: string): CodeSym
   return symbols;
 }
 
-function detectScriptKind(filePath: string): ts.ScriptKind {
+function detectScriptKind(filePath: string): tsTypes.ScriptKind {
+  const ts = loadTypeScript();
   if (filePath.endsWith(".tsx") || filePath.endsWith(".mtsx")) {
     return ts.ScriptKind.TSX;
   }
@@ -154,7 +157,7 @@ function detectScriptKind(filePath: string): ts.ScriptKind {
   return ts.ScriptKind.TS;
 }
 
-function readSignature(sourceFile: ts.SourceFile, node: ts.Node): string {
+function readSignature(sourceFile: tsTypes.SourceFile, node: tsTypes.Node): string {
   const start = node.getStart(sourceFile);
   const newline = sourceFile.text.indexOf("\n", start);
   const end = newline === -1 ? node.end : Math.min(node.end, newline);

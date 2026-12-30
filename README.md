@@ -344,7 +344,7 @@ package retains its own configured Node test concurrency. This avoids
 cross-package child-process contention in integration-style tests without
 skipping suites or changing their assertions.
 
-The CLI and Desktop package tests preload `scripts/isolated-test-home.mjs` so they use temporary application data and avoid inherited model credentials. When running individual tests, use the same preload. For example, after building the workspace and compiling the Desktop tests, run `node --test --import ./scripts/isolated-test-home.mjs apps/desktop/tests-dist/team-eval-routes.test.js` from the repository root. Integration files that construct live chat sessions also import the isolation helper directly.
+The CLI and Desktop package tests preload `scripts/isolated-test-home.mjs` so they use temporary application data and avoid inherited model credentials. The package test commands use `scripts/app-test-runner.mjs` to run timing-sensitive files (PTY, real-time waits, or nested workspace commands) in a sequential lane while other isolated test files run with bounded file-level concurrency. Every test file runs exactly once. When running individual tests, use the same preload. For example, after building the workspace and compiling the Desktop tests, run `node --test --import ./scripts/isolated-test-home.mjs apps/desktop/tests-dist/team-eval-routes.test.js` from the repository root. Integration files that construct live chat sessions also import the isolation helper directly.
 
 To catch Linux-only compile errors while developing on macOS:
 
@@ -868,3 +868,4 @@ the [CLI runtime observability spec](docs/cli-runtime-observability.md), [CLI TU
 79. ~~MCP management probes and Desktop status panel~~ (done in workspace; release gated)
 80. ~~MCP concurrent reconnect single-flight guard~~ (done in workspace; release gated)
 81. ~~Managed runtime and Desktop project-surface hardening~~ (done; released in 0.1.7)
+82. ~~Lazy CLI startup loading, bounded parallel app tests and runtime hardening~~ (done)

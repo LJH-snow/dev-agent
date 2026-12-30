@@ -11,9 +11,14 @@ const repo = fileURLToPath(new URL("../../../", import.meta.url));
 const preload = join(repo, "scripts", "isolated-test-home.mjs");
 
 test("CLI and Desktop test commands isolate the home directory before loading application modules", async () => {
+  const runner = await readFile(join(repo, "scripts", "app-test-runner.mjs"), "utf8");
+  assert.match(runner, /"--import",\s*preloadPath/);
   for (const project of ["cli", "desktop"]) {
     const pkg = JSON.parse(await readFile(join(repo, "apps", project, "package.json"), "utf8"));
-    assert.match(pkg.scripts.test, /node --test .*--import \.\.\/\.\.\/scripts\/isolated-test-home\.mjs/);
+    assert.match(
+      pkg.scripts.test,
+      /node \.\.\/\.\.\/scripts\/app-test-runner\.mjs --dir tests-dist --preload \.\.\/\.\.\/scripts\/isolated-test-home\.mjs/
+    );
   }
 });
 

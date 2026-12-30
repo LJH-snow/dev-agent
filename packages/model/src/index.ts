@@ -9,7 +9,7 @@ export * from "./gemini.js";
 export * from "./speed-mode.js";
 export * from "./adaptive-routing.js";
 export type { CodingTaskCategory, EvaluationMatch, EvaluationReader, RouteEvaluation } from "./evaluation-routing.js";
-export { SessionModelBudget, type SessionModelBudgetLimits, type SessionModelBudgetSnapshot } from "./model-budget.js";
+export { BudgetRefusal, SessionModelBudget, type SessionModelBudgetLimits, type SessionModelBudgetSnapshot } from "./model-budget.js";
 export * from "./model-profiles.js";
 export * from "./fallback-provider.js";
 export { ProfileSession } from "./profile-session.js";

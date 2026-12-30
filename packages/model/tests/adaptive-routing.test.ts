@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   AdaptiveModelProvider, ModelRouter, ModelRoutingController, ModelSpeedModeController,
-  SessionModelBudget, type ModelProvider, type AdaptiveRouteDecision,
+  ProfileSession, SessionModelBudget, resolveModelSelection,
+  type ModelProvider, type AdaptiveRouteDecision,
 } from "../dist/index.js";
 
 const user = (content: string) => [{ role: "user" as const, content }];
@@ -233,4 +234,56 @@ test("short text transformations can use fast models while mixed and diagnostic 
   assert.equal(classifyPromptRoute("Diagnose why checkout fails").mode, "deep");
   assert.equal(classifyPromptRoute("Summarize this module and implement a fix").mode, "balanced");
   assert.equal(classifyPromptRoute("翻译这句话，然后修改代码并运行测试").mode, "balanced");
+});
+
+test("a cost ceiling checks estimated fallback, default and explicit calls before dispatch", async () => {
+  let fallbackCalls = 0;
+  const router = new ModelRouter({
+    primary: provider("cheap", async () => { throw new Error("unavailable"); }),
+    resolveFallback: () => provider("expensive", async () => { fallbackCalls++; return { content: "answer", usage }; }),
+  });
+  const budget = new SessionModelBudget({ maxCostUsd: 0.01 }, {
+    cheap: { inputPerMillion: 0.001, outputPerMillion: 0.001 },
+    expensive: { inputPerMillion: 1000, outputPerMillion: 1000 },
+  });
+  await assert.rejects(budget.wrap(router).chat(user("hi")), /Estimated cost budget exceeded/);
+  assert.equal(fallbackCalls, 0);
+
+  for (const explicit of [false, true]) {
+    let calls = 0;
+    const adaptive = new AdaptiveModelProvider({
+      controller: new ModelRoutingController(),
+      initial: provider("expensive", async () => { calls++; return { content: "answer", usage }; }),
+      explicit,
+      budget: new SessionModelBudget({ maxCostUsd: 0.01 }, {
+        expensive: { inputPerMillion: 1000, outputPerMillion: 1000 },
+      }),
+    });
+    await assert.rejects(adaptive.chat(user("hi")), /Estimated cost budget exceeded/);
+    assert.equal(calls, 0);
+  }
+});
+
+test("local unknown-usage budget refusals do not poison routing history", async () => {
+  const budget = new SessionModelBudget({ maxCostUsd: 1 }, { local: { inputPerMillion: 0, outputPerMillion: 0 } });
+  const model = new AdaptiveModelProvider({
+    controller: new ModelRoutingController(), initial: provider("base"), profiles: { fast: "local" },
+    resolveProfile: () => provider("local", async () => ({ content: "no usage" })), budget,
+  });
+  await assert.rejects(model.chat(user("hi")), /unknown usage/);
+  assert.equal(model.history().reduce((sum, row) => sum + row.failures, 0), 0);
+});
+
+test("routing snapshots redact path-like profile labels", () => {
+  const config = {
+    defaultProvider: "ollama", defaultModel: "m",
+    profiles: { "/home/alice/private": { provider: "ollama", model: "m" } },
+    routing: { profiles: { balanced: ["/home/alice/private"] } },
+  };
+  const session = new ProfileSession({
+    config, initial: resolveModelSelection({ config }),
+    create: ({ model }) => ({ id: "ollama", model, chat: async () => ({ content: "ok" }) }),
+    pinned: false,
+  });
+  assert.doesNotMatch(JSON.stringify(session.snapshot()), /home|alice|private/);
 });

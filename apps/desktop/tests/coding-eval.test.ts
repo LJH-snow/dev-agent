@@ -320,3 +320,32 @@ test("extended output is explicit, bounded, and uses its own per-attempt limit f
   await assert.rejects(runCodingEval(model, { ...extended, extendedOutput: "yes" as any }));
   assert.deepEqual(limits, [4096, 4096]);
 });
+
+test("inconsistent token receipts are normalized to at least the prompt and completion sum", async () => {
+  const { runCodingEval } = await load();
+  const report = await runCodingEval(provider(async () => ({
+    ...answer(solutions["merge-ranges"]!),
+    usage: { promptTokens: 10, completionTokens: 10, totalTokens: 1 },
+  })), one);
+  assert.equal(report.totalTokens, 20);
+  assert.equal(report.promptTokens, 10);
+  assert.equal(report.completionTokens, 10);
+  assert.equal(report.unknownUsage, 0);
+});
+
+test("a local budget refusal aborts the evaluation instead of becoming a provider-error retry", async () => {
+  const { runCodingEval } = await load();
+  const { BudgetRefusal, SessionModelBudget } = await import("@dev-agent/model");
+  const budget = new SessionModelBudget({ maxTokens: 5 });
+  let calls = 0;
+  const wrapped = budget.wrap(provider(async () => {
+    calls++;
+    return answer(solutions["merge-ranges"]!);
+  }));
+  await assert.rejects(
+    runCodingEval(wrapped, { caseIds: ["merge-ranges", "cart-total"] }),
+    (error: unknown) => error instanceof BudgetRefusal,
+  );
+  assert.equal(calls, 1);
+  assert.equal(budget.snapshot().requests, 1);
+});

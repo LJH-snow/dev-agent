@@ -79,7 +79,9 @@ export function summarizeCodingEval(
 
 export function validEvalModelLabel(value: unknown): value is string {
   return typeof value === "string" && value.length <= 120 && /^[a-z0-9][a-z0-9_.:/-]*$/iu.test(value)
-    && !value.includes("://") && !value.includes("..")
+    && !value.includes("//") && !value.includes("..")
+    && !/(?:^|\/)(?:Users|home|root|private|tmp|etc|var|opt|usr|workspace)(?:\/|$)/iu.test(value)
+    && !/[a-z]:[\\/]/iu.test(value)
     && !/\b(?:github_pat|gh[pousr]|sk|pk|xox[baprs])[-_][A-Za-z0-9_-]{12,}/iu.test(value)
     && !/(?:api[_-]?key|access[_-]?token|authorization|cookie|password|passphrase|secret|token):/iu.test(value);
 }
@@ -154,7 +156,8 @@ function readResult(entry: unknown, expected: string, maxAttempts: number, outpu
     || !integer(attempts, maxAttempts) || (!attempts && status !== "cancelled")
     || totalChecks !== 6 || !integer(passedChecks, totalChecks) || !integer(regressions, 3)
     || !integer(durationMs, 3_600_000) || !integer(unknownUsage, attempts)
-    || !integer(promptTokens) || !integer(completionTokens) || !integer(totalTokens)) return;
+    || !integer(promptTokens) || !integer(completionTokens) || !integer(totalTokens)
+    || totalTokens < promptTokens + completionTokens) return;
   if (status === "passed" ? (reason !== undefined || passedChecks !== totalChecks || regressions !== 0)
     : !failures.some(r => r === reason) || (status === "cancelled") !== (reason === "cancelled") || passedChecks === totalChecks) return;
   const retryFailure = entry.retryFailure;

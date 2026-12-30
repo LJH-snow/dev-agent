@@ -20,7 +20,9 @@ interface SessionOptions {
 }
 
 function publicLabel(value: string): string {
-  if (/[/\\]Users[/\\]|https?:|[\x00-\x1f\x7f-\x9f]|(?:sk-|gh[pousr]_|github_pat_|bearer\s|(?:token|secret|key|password)\s*[:=])/iu.test(value)) return "[redacted]";
+  if (
+    /(?:^|[/\\])(?:Users|home|root|private|tmp|etc|var|opt|usr|workspace)(?:[/\\]|$)|[a-z]:[/\\]|\\\\|(?:^|[^a-z0-9])~\/|(?:^|[^a-z0-9])file:\/\/|[a-z][a-z0-9+.-]*:\/\/|[\x00-\x1f\x7f-\x9f]|(?:sk-|pk-|gh[pousr]_|github_pat_|xox[baprs]-|bearer\s|(?:token|secret|key|password|passphrase|authorization)\s*[:=]|api[_-]?key)|[a-z0-9._%+-]+:[^\s@]+@/iu.test(value)
+  ) return "[redacted]";
   return value.slice(0, 128);
 }
 
