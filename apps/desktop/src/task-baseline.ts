@@ -4,7 +4,7 @@ import { realpath } from "node:fs/promises";
 import { isAbsolute, relative, sep } from "node:path";
 import { promisify } from "node:util";
 import type { ValidationCheck, ValidationCheckResult, ValidationResult } from "@dev-agent/agent-core";
-import { pnpmValidationBlockReason } from "@dev-agent/tools";
+import { pnpmValidationBlockReason } from "@dev-agent/tools/validation-runner";
 
 const git = promisify(execFile);
 const maxCases = 2048;

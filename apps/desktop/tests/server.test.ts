@@ -27,7 +27,7 @@ async function close(server) {
 function requestText(
   url: string,
   options: { method: string; body?: string }
-): Promise<{ status: number; body: string }> {
+): Promise<{ status: number; body: string; headers: import("node:http").IncomingHttpHeaders }> {
   return new Promise((resolve, reject) => {
     const agent = new Agent({ keepAlive: false, maxSockets: Infinity });
     const request = httpRequest(
@@ -47,7 +47,7 @@ function requestText(
         });
         response.on("end", () => {
           agent.destroy();
-          resolve({ status: response.statusCode ?? 0, body });
+          resolve({ status: response.statusCode ?? 0, body, headers: response.headers });
         });
       }
     );
@@ -790,6 +790,8 @@ test("POST /api/chat rejects an oversized JSON body", async () => {
       body: "x".repeat(1024 * 1024 + 1),
     });
     assert.equal(response.status, 413);
+    assert.equal(response.headers["cache-control"], "no-store");
+    assert.equal(response.headers["x-content-type-options"], "nosniff");
     assert.match(
       (JSON.parse(response.body) as any).error,
       /request body exceeds the 1 MiB limit/

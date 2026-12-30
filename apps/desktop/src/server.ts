@@ -682,7 +682,11 @@ export function createDesktopServer(options: DesktopServerOptions = {}): Server 
         const result = !parsed.ok ? { status: 400, body: { code: "invalid-request" } }
           : url.pathname === "/api/github/issue-preview" ? await issues.preview(parsed.value)
           : await issues.start(parsed.value, (id) => !!sessionFor(id), () => res.destroyed);
-        res.writeHead(result.status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+        res.writeHead(result.status, {
+          "content-type": "application/json; charset=utf-8",
+          "cache-control": "no-store",
+          "x-content-type-options": "nosniff",
+        });
         res.end(JSON.stringify(result.body));
         return;
       }
@@ -695,7 +699,11 @@ export function createDesktopServer(options: DesktopServerOptions = {}): Server 
         if (!parsed.ok || Object.keys(parsed.value).some((key) => !["url", "expectedSha", "confirm"].includes(key))
           || !target || typeof parsed.value.expectedSha !== "string" || !/^[a-f0-9]{40}$/iu.test(parsed.value.expectedSha)
           || parsed.value.confirm !== true) {
-          res.writeHead(400, { "content-type": "application/json", "cache-control": "no-store" });
+          res.writeHead(400, {
+            "content-type": "application/json",
+            "cache-control": "no-store",
+            "x-content-type-options": "nosniff",
+          });
           res.end(JSON.stringify({ error: "Explicit confirmation and an exact PR head commit are required.", code: "confirmation-required" }));
           return;
         }
@@ -712,7 +720,11 @@ export function createDesktopServer(options: DesktopServerOptions = {}): Server 
           } catch { return { status: "unavailable" }; }
         };
         const sendRepairError = (code: string, status: number) => {
-          res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
+          res.writeHead(status, {
+            "content-type": "application/json",
+            "cache-control": "no-store",
+            "x-content-type-options": "nosniff",
+          });
           res.end(JSON.stringify({ error: "Isolated CI repair could not be started.", code }));
         };
         const initial = await verifyRemote();
@@ -4158,7 +4170,11 @@ function readJsonBody(
       bytes += chunk.length;
       if (bytes > maxJsonBodyBytes) {
         overflowed = true;
-        res.writeHead(413, { "content-type": "application/json" });
+        res.writeHead(413, {
+          "content-type": "application/json",
+          "cache-control": "no-store",
+          "x-content-type-options": "nosniff",
+        });
         res.end(
           JSON.stringify({ error: "request body exceeds the 1 MiB limit" })
         );

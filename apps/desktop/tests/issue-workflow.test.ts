@@ -94,6 +94,8 @@ async function setup(t: TestContext, onFinalRead?: () => Promise<void>) {
   async function preview() {
     const res = await post("github/issue-preview", { url });
     assert.equal(res.status, 200);
+    assert.equal(res.headers.get("cache-control"), "no-store");
+    assert.equal(res.headers.get("x-content-type-options"), "nosniff");
     const result = await res.json() as any;
     assert.equal(result.snapshot.body, issue.body);
     assert.equal(result.headSha, head);

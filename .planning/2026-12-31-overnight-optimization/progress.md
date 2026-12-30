@@ -40,3 +40,10 @@ Baseline commit: `7e2abe2`.
 - Added regression test that a mid-run `BudgetRefusal` in `startEvaluation` persists a `failed` run, keeps only completed cases, and is ignored by `projectEvaluationReader`.
 - Documented that local budget refusals stop runs as failed and are never routing evidence in `evals/README.md`.
 - Verification: Desktop coding-eval tests 21/21 passed.
+
+## Slice G — Desktop route/security boundary audit
+- Added `x-content-type-options: nosniff` and no-store coverage to JSON body overflow (413), GitHub Issue preview/task responses, and CI repair error responses.
+- Switched Desktop `task-baseline` to the `@dev-agent/tools/validation-runner` subpath to avoid loading the full tool registry root.
+- Added header assertions in `issue-workflow.test.ts` and `server.test.ts`.
+- Verification: Desktop package tests 592 parallel + 27 serial passed (85 files).
+- Residual risk: older non-new Desktop routes still use their existing header conventions; no public JSON field semantics changed.
