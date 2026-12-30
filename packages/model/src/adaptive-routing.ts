@@ -380,8 +380,8 @@ export class AdaptiveModelProvider implements ModelProvider {
     if (Number.isFinite(dollarsLeft)) {
       const within = ranked.filter(candidate => candidate.cost <= dollarsLeft);
       if (!within.length) {
-        if (ranked.every(candidate => candidate.cost === Infinity)) throw new Error("Routing budget requires configured pricing");
-        throw new Error("Estimated cost budget exceeded for this routing tier");
+        if (ranked.every(candidate => candidate.cost === Infinity)) throw new BudgetRefusal("Routing budget requires configured pricing");
+        throw new BudgetRefusal("Estimated cost budget exceeded for this routing tier");
       }
       if (within.length !== ranked.length) selection = "budget";
       ranked = within;

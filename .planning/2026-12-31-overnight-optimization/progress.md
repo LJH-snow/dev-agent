@@ -29,3 +29,9 @@ Baseline commit: `7e2abe2`.
 - Serialized stale-lock recovery through a short-lived `.reaper` file with stale-reaper cleanup; fresh reapers protect an in-progress takeover, stale reapers are recovered, and symlink/directory lock paths are never followed or removed.
 - Added tests for stale-lock race across concurrent writer processes (previously reproduced a lost update: 3/4 records), fresh/stale reaper behavior, symlink/directory locks, and grant-write failures preserving notes/context state for forget/setContext.
 - Verification: `packages/agent-core` project-memory tests 21/21 passed.
+
+## Slice E — model routing and budget consistency
+- Changed routing-tier pricing/estimated-cost refusals in `AdaptiveModelProvider.eligible` to `BudgetRefusal`.
+- Added tests for BudgetRefusal identity on unpriced/over-ceiling tiers, allowed priced default/explicit/fallback calls, and time-budget refusals not poisoning routing history.
+- Documented default/explicit/fallback estimated cost checks and budget-error semantics in `apps/cli/README.md`.
+- Verification: model package 127/127 tests passed.

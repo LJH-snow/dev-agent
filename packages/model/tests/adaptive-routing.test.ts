@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  AdaptiveModelProvider, ModelRouter, ModelRoutingController, ModelSpeedModeController,
+  AdaptiveModelProvider, BudgetRefusal, ModelRouter, ModelRoutingController, ModelSpeedModeController,
   ProfileSession, SessionModelBudget, resolveModelSelection,
   type ModelProvider, type AdaptiveRouteDecision,
 } from "../dist/index.js";
@@ -286,4 +286,58 @@ test("routing snapshots redact path-like profile labels", () => {
     pinned: false,
   });
   assert.doesNotMatch(JSON.stringify(session.snapshot()), /home|alice|private/);
+});
+
+test("routing budget estimate refusals use BudgetRefusal and allowed priced calls still dispatch", async () => {
+  const unpriced = new AdaptiveModelProvider({
+    controller: new ModelRoutingController(), initial: provider("base"), profiles: { fast: ["a"] },
+    resolveProfile: () => provider("a"), budget: new SessionModelBudget({ maxCostUsd: 1 }),
+  });
+  await assert.rejects(unpriced.chat(user("hi")), error => error instanceof BudgetRefusal && /pricing/.test(error.message));
+
+  const overCeiling = new AdaptiveModelProvider({
+    controller: new ModelRoutingController(), initial: provider("base"), profiles: { fast: ["expensive"] },
+    resolveProfile: () => provider("expensive"), budget: new SessionModelBudget({ maxCostUsd: 0.000001 }, {
+      expensive: { inputPerMillion: 1000, outputPerMillion: 1000 },
+    }),
+  });
+  await assert.rejects(overCeiling.chat(user("hi")), error => error instanceof BudgetRefusal && /Estimated cost budget exceeded/.test(error.message));
+
+  for (const explicit of [false, true]) {
+    let calls = 0;
+    const allowed = new AdaptiveModelProvider({
+      controller: new ModelRoutingController(),
+      initial: provider("priced", async () => { calls++; return { content: "ok", usage }; }),
+      explicit,
+      budget: new SessionModelBudget({ maxCostUsd: 1 }, { priced: { inputPerMillion: 1, outputPerMillion: 1 } }),
+    });
+    assert.equal((await allowed.chat(user("hi"))).content, "ok");
+    assert.equal(calls, 1);
+  }
+
+  let fallbackCalls = 0;
+  const fallbackRouter = new ModelRouter({
+    primary: provider("cheap", async () => { throw new Error("unavailable"); }),
+    resolveFallback: () => provider("expensive", async () => { fallbackCalls++; return { content: "fallback", usage }; }),
+  });
+  const allowedBudget = new SessionModelBudget({ maxCostUsd: 10 }, {
+    cheap: { inputPerMillion: 0.001, outputPerMillion: 0.001 },
+    expensive: { inputPerMillion: 100, outputPerMillion: 100 },
+  });
+  assert.equal((await allowedBudget.wrap(fallbackRouter).chat(user("hi"))).content, "fallback");
+  assert.equal(fallbackCalls, 1);
+  assert.equal(allowedBudget.snapshot().requests, 1);
+});
+
+test("a time-budget refusal is a BudgetRefusal and does not poison routing history", async () => {
+  const budget = new SessionModelBudget({ maxDurationMs: 20 });
+  const model = new AdaptiveModelProvider({
+    controller: new ModelRoutingController(), initial: provider("base"), profiles: { fast: "slow" },
+    resolveProfile: () => provider("slow", async (_messages, options) => new Promise((_resolve, reject) => {
+      options!.signal!.addEventListener("abort", () => reject(options!.signal!.reason), { once: true });
+    })),
+    budget,
+  });
+  await assert.rejects(model.chat(user("hi")), error => error instanceof BudgetRefusal && /time budget/.test(error.message));
+  assert.equal(model.history().reduce((sum, row) => sum + row.failures, 0), 0);
 });
