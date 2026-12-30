@@ -24,3 +24,8 @@ Baseline commit: `7e2abe2`.
 - Replaced Ctrl-C test's blind 600ms sleep with an event barrier on the hanging provider receiving the request; kept the same 3s exit bound and <2s assertion.
 - Shortened the tool-timeout-cancel fixture from a 3s sleep + 3.5s wait to 1s sleep + 1.3s wait while keeping the same killed-process marker assertion.
 - Verification: CLI package test 786 parallel + 80 serial passed (139 files); agent-core tool-timeout-cancel 4/4 passed.
+
+## Slice D — project memory failure paths and concurrency
+- Serialized stale-lock recovery through a short-lived `.reaper` file with stale-reaper cleanup; fresh reapers protect an in-progress takeover, stale reapers are recovered, and symlink/directory lock paths are never followed or removed.
+- Added tests for stale-lock race across concurrent writer processes (previously reproduced a lost update: 3/4 records), fresh/stale reaper behavior, symlink/directory locks, and grant-write failures preserving notes/context state for forget/setContext.
+- Verification: `packages/agent-core` project-memory tests 21/21 passed.

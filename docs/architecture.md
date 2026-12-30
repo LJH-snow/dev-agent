@@ -93,7 +93,8 @@ dev-agent is an AI coding agent built as a pnpm monorepo with TypeScript package
 - **Project memory** lives in `packages/agent-core/src/project-memory.ts`.
   The CLI and Desktop server share a project-keyed store with atomic
   replacement and a per-file writer lock. Stale locks left by crashed writers
-  expire after a bounded interval, grant updates are written before notes, and
+  expire after a bounded interval and are broken through a serialized reaper
+  lock that never follows links; grant updates are written before notes, and
   a malformed grant file fails closed to no approvals instead of blocking note
   management. A separate user-owned grant binds
   recall to the project, the notes file and the reviewed record. A project

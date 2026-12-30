@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -270,4 +270,99 @@ test("accepted suggestions reject absolute paths and file URLs even inside punct
   assert.deepEqual(suggestions.map(item => item.content), [
     "Architecture: the scheduler delegates work to the worker pool.",
   ]);
+});
+
+test("a fresh reaper lock prevents concurrent stale-lock breakers from racing", { timeout: 10000 }, async t => {
+  const { store, filePath } = await fixture(t);
+  const lockPath = filePath + ".lock";
+  await mkdir(dirname(lockPath), { recursive: true });
+  await writeFile(lockPath, "");
+  const past = new Date(Date.now() - 5 * 60_000);
+  await utimes(lockPath, past, past);
+  await writeFile(lockPath + ".reaper", "");
+  await assert.rejects(store.add({ content: "Protected stale lock note" }), /busy/);
+  assert.equal(existsSync(lockPath), true);
+  assert.equal((await store.list()).length, 0);
+});
+
+test("a stale reaper lock is cleaned before recovering a stale write lock", async t => {
+  const { store, filePath } = await fixture(t);
+  const lockPath = filePath + ".lock";
+  await mkdir(dirname(lockPath), { recursive: true });
+  await writeFile(lockPath, "corrupt lock body");
+  await writeFile(lockPath + ".reaper", "stale reaper");
+  const past = new Date(Date.now() - 5 * 60_000);
+  await utimes(lockPath, past, past);
+  await utimes(lockPath + ".reaper", past, past);
+  await store.add({ content: "Recovered after stale reaper" });
+  assert.equal((await store.list())[0]?.content, "Recovered after stale reaper");
+  assert.equal(existsSync(lockPath), false);
+  assert.equal(existsSync(lockPath + ".reaper"), false);
+});
+
+test("symlink and directory lock paths are never followed or removed", { timeout: 10000 }, async t => {
+  const first = await fixture(t);
+  const second = await fixture(t);
+  const lockOne = first.filePath + ".lock";
+  const lockTwo = second.filePath + ".lock";
+  await mkdir(dirname(lockOne), { recursive: true });
+  await mkdir(dirname(lockTwo), { recursive: true });
+  const target = join(first.home, "outside-lock-target");
+  await writeFile(target, "keep");
+  await symlink(target, lockOne);
+  await mkdir(lockTwo);
+  const results = await Promise.allSettled([
+    first.store.add({ content: "symlink lock note" }),
+    second.store.add({ content: "directory lock note" }),
+  ]);
+  assert.ok(results.every(result => result.status === "rejected" && /busy/.test(String(result.reason))));
+  assert.equal(await readFile(target, "utf8"), "keep");
+  assert.equal(existsSync(lockOne), true);
+  assert.equal(existsSync(lockTwo), true);
+});
+
+test("stale-lock recovery remains serialized across concurrent writer processes", async t => {
+  const { options, store, filePath } = await fixture(t);
+  const lockPath = filePath + ".lock";
+  await mkdir(dirname(lockPath), { recursive: true });
+  await writeFile(lockPath, "");
+  const past = new Date(Date.now() - 5 * 60_000);
+  await utimes(lockPath, past, past);
+  const path = new URL("../dist/project-memory.js", import.meta.url).href;
+  await Promise.all(Array.from({ length: 4 }, (_, i) => new Promise<void>((resolve, reject) => {
+    const source = `import {ProjectMemoryStore} from ${JSON.stringify(path)};
+      const store = new ProjectMemoryStore(${JSON.stringify(options)});
+      await store.add({content:"stale recovery worker ${i}",contextEnabled:true});`;
+    const child = spawn(process.execPath, ["--input-type=module", "-e", source], { stdio: "inherit" });
+    child.once("error", reject);
+    child.once("exit", code => code === 0 ? resolve() : reject(new Error("writer failed")));
+  })));
+  const records = await store.list();
+  assert.equal(records.length, 4);
+  assert.equal(existsSync(lockPath), false);
+  assert.equal(existsSync(lockPath + ".reaper"), false);
+});
+
+test("grant write failures keep notes and context state intact", {
+  skip: process.platform === "win32" || typeof process.getuid !== "function" || process.getuid() === 0,
+}, async t => {
+  const { store, contextFilePath } = await fixture(t);
+  const note = await store.add({ content: "SQLite keeps migrations versioned.", contextEnabled: true });
+  assert.deepEqual((await store.recall("SQLite")).map(record => record.id), [note.id]);
+  const directory = dirname(contextFilePath);
+  await chmod(directory, 0o500);
+  try {
+    await assert.rejects(store.forget(note.id));
+  } finally {
+    await chmod(directory, 0o700);
+  }
+  assert.equal((await store.list()).some(record => record.id === note.id), true);
+  assert.deepEqual((await store.recall("SQLite")).map(record => record.id), [note.id]);
+  await chmod(directory, 0o500);
+  try {
+    await assert.rejects(store.setContext(note.id, false));
+  } finally {
+    await chmod(directory, 0o700);
+  }
+  assert.deepEqual((await store.recall("SQLite")).map(record => record.id), [note.id]);
 });

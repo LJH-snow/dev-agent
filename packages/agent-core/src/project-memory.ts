@@ -148,6 +148,44 @@ async function writeLocal(path: string, value: unknown): Promise<void> {
 }
 
 const LOCK_STALE_MS = 60_000;
+const REAPER_STALE_MS = 10_000;
+
+async function isStaleRegularFile(path: string, ageMs: number): Promise<boolean> {
+  try {
+    const info = await lstat(path);
+    return info.isFile() && !info.isSymbolicLink() && Date.now() - info.mtimeMs > ageMs;
+  } catch {
+    return false;
+  }
+}
+
+// Breaking a stale lock is serialized by a short-lived reaper file. Without
+// this guard, two waiting writers could both unlink the same stale lock and
+// then one could remove the other's freshly acquired lock.
+async function tryBreakStaleLock(lockPath: string): Promise<void> {
+  if (!(await isStaleRegularFile(lockPath, LOCK_STALE_MS))) return;
+  const reaperPath = lockPath + ".reaper";
+  const reaper = await open(reaperPath, "wx", 0o600).catch(error => {
+    if (hasCode(error, "EEXIST")) return undefined;
+    throw new Error("Project memory could not be locked.");
+  });
+  if (!reaper) {
+    if (await isStaleRegularFile(reaperPath, REAPER_STALE_MS)) {
+      await unlink(reaperPath).catch(() => undefined);
+    }
+    return;
+  }
+  try {
+    // Recheck after taking the reaper: another process may have already
+    // replaced the stale lock with a fresh one.
+    if (await isStaleRegularFile(lockPath, LOCK_STALE_MS)) {
+      await unlink(lockPath).catch(error => { if (!hasCode(error, "ENOENT")) throw error; });
+    }
+  } finally {
+    await reaper.close().catch(() => undefined);
+    await unlink(reaperPath).catch(() => undefined);
+  }
+}
 
 // Atomic rename alone does not serialize two CLI/Desktop read-modify-write cycles.
 async function withLock<T>(path: string, work: () => Promise<T>): Promise<T> {
@@ -160,13 +198,7 @@ async function withLock<T>(path: string, work: () => Promise<T>): Promise<T> {
     });
     if (!handle) {
       try {
-        const info = await lstat(lockPath);
-        // Recover a lock left by a crashed writer. Never follow links: only a
-        // stale regular file is eligible, and the normal retry reacquires it.
-        if (info.isFile() && !info.isSymbolicLink() && Date.now() - info.mtimeMs > LOCK_STALE_MS) {
-          await unlink(lockPath).catch(error => { if (!hasCode(error, "ENOENT")) throw error; });
-          continue;
-        }
+        await tryBreakStaleLock(lockPath);
       } catch {
         // A concurrently released or unreadable lock is retried under the normal busy bound.
       }
